@@ -1,0 +1,14 @@
+# colcon
+build/
+install/
+log/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# 每輪實驗的輸出 (資料、模型、圖)
+results/
+
+# Isaac Sim 產生的縮圖
+.thumbs/

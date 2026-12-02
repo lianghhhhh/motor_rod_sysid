@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  只用 UDP, 不用共享記憶體 (SHM)。
+
+  容器用 host 網路, Fast DDS 會認為容器和 host 上的 Isaac 在同一台機器, 預設改走 /dev/shm;
+  但兩邊的 /dev/shm、使用者、Fast DDS 版本 (Humble 2.6 / Isaac 內建 Jazzy 2.14) 都不同,
+  結果是「ros2 topic list 看得到, 卻收不到資料」。只用 UDP 就沒有這個問題。
+-->
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <transport_descriptors>
+    <transport_descriptor>
+      <transport_id>udp_only</transport_id>
+      <type>UDPv4</type>
+    </transport_descriptor>
+  </transport_descriptors>
+  <participant profile_name="udp_only_participant" is_default_profile="true">
+    <rtps>
+      <userTransports>
+        <transport_id>udp_only</transport_id>
+      </userTransports>
+      <useBuiltinTransports>false</useBuiltinTransports>
+    </rtps>
+  </participant>
+</profiles>
