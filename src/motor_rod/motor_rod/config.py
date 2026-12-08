@@ -89,7 +89,7 @@ class ExperimentConfig:
     max_voltage: float = 6.0        # 驅動器電壓上限 (V)
 
     # ------------------------------------------------------------------
-    # 時序 (詳見 README 第 7 節)。一列資料 = 一個 Isaac frame = dt = 1/60 s。
+    # 時序 (詳見 README 第 9 節「技術備註」)。一列資料 = 一個 Isaac frame = dt = 1/60 s。
     # 每個 frame 內 PhysX 走 physics_hz / graph_hz = 20 個小步 (細分才會接近 ZOH 答案)。
     # 命令晚一個 frame 才生效 -> command_delay_steps = 1, 收集器存檔時會自動驗證。
     # 改這裡要重新產生場景 (isaac_scripts/build_scene.py)。

@@ -77,7 +77,7 @@ class DataCollectorNode(Node):
         print(f"\n實驗 {cfg.experiment}, {'測試集' if mode == 'test' else '訓練集'} {len(self.schedule)} 回合, "
               f"振幅 {cfg.amplitude} V, 訊號: " + ", ".join(f"{k} x{v}" for k, v in kinds.items()))
         print(f"預計約 {minutes:.0f} 分鐘, 輸出: {os.path.abspath(self.output_path)}")
-        print("等待 /joint_states ... (Isaac 要先按 Play, ROS_DOMAIN_ID 要一致)")
+        print("等待 /joint_states ... (Isaac 要在跑: 無頭模式看到 [run_headless] Play.; ROS_DOMAIN_ID 要一致)")
 
     # ------------------------------------------------------------------
     def send_voltage(self, voltage: float) -> float:
@@ -101,7 +101,7 @@ class DataCollectorNode(Node):
         i = msg.name.index(self.cfg.joint_name)
         self.pos, self.vel = msg.position[i], msg.velocity[i]
         if not (math.isfinite(self.pos) and math.isfinite(self.vel)):
-            self.stop("\n錯誤: /joint_states 出現 NaN, 模擬發散了。在 Isaac 裡 Stop 再 Play 後重跑。")
+            self.stop("\n錯誤: /joint_states 出現 NaN, 模擬發散了。重開 Isaac (無頭模式: Ctrl+C 後重跑 run_headless.py) 再重跑收集器。")
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         if stamp == self.last_stamp:    # 同一個物理狀態重複發送, 不算一步
             return

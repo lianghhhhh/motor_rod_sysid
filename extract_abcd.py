@@ -112,7 +112,7 @@ def concise_report(learned, answer, transformed, eq_info):
         print("\n最大誤差: " + ", ".join(f"{k} {v.max():.2f}%" for k, v in errs.items() if k != "D"))
         if "pos_motor" in cfg.target_cols and errs["B"][0, 0] > 2:
             print("  B 的第一個元素很小 (一步之內角度的變化), 對 PhysX 的積分方式很敏感, 差幾 % 是正常的;")
-            print("  其他元素在 1% 以內就代表辨識成功 (見 README 第 7 節「物理步長的影響」)。")
+            print("  其他元素在 1% 以內就代表辨識成功 (見 README 第 5 節)。")
     print("\n完整報告 (原始 ABCD、脈衝響應、反推 J/k/c、最小平方對照組): config.py 設 detailed_report = True")
 
 

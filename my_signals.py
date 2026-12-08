@@ -19,7 +19,7 @@ EXPERIMENT = "lab1_linear" # 這一輪的名稱, 結果放在 results/<EXPERIMEN
 #   0.6 V 以上 -> sin(theta) ~ theta 越來越不準, 學到的 ABCD 會跟答案越差越多
 AMPLITUDE = 0.3
 
-# 訓練集: (訊號名稱, 回合數)。每回合 = 10 s 激勵 + 5 s 歸零, 40 回合約 12 分鐘。
+# 訓練集: (訊號名稱, 回合數)。每回合 = 10 s 激勵 + 5 s 歸零, 40 回合約 15 分鐘。
 TRAIN = [
     ("PRBS", 16),
     ("CHIRP", 8),

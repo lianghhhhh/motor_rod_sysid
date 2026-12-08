@@ -1,4 +1,4 @@
-"""無頭開啟場景並按 Play (沒有螢幕、或只想跑物理時用)。改寫自 sim2real2sim/scripts/isaac_headless.py。
+"""無頭開啟場景並按 Play (收資料用這個, 不要用 GUI)。改寫自 sim2real2sim/scripts/isaac_headless.py。
 
     isaac_scripts/isaac_python.sh isaac_scripts/run_headless.py [--usd isaac_usd/motor_rod.usd] [--seconds 0]
 

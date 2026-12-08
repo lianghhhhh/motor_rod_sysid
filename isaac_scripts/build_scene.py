@@ -16,7 +16,7 @@
                                 /joint_command (JointState.effort) -> 關節力矩
                                 關節狀態 -> /joint_states (時戳 = 模擬時間)
 
-物理設定 (理由見 README 第 7 節)
+物理設定 (理由見 README 第 9 節「技術備註」)
   - 物理 physics_hz (1200 Hz), timeCodesPerSecond = graph_hz (60)
   - 重力明確寫 9.81 m/s^2 往 -Z
   - 關節驅動: stiffness 0, damping = B + Kt Ke / R (反電動勢阻尼), 單位換成 N*m*s/deg

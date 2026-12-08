@@ -25,7 +25,7 @@ Isaac Sim 裡有一顆馬達，轉軸上固定一根連桿，受重力下垂，�
 
 1. [環境](#1-環境)
 2. [執行步驟](#2-執行步驟)
-3. [設計輸入訊號 (my_signals.py)](#3-設計輸入訊號-my_signals.py)
+3. [設計輸入訊號 (my_signals.py)](#3-設計輸入訊號-my_signalspy)
 4. [正確答案怎麼來的](#4-正確答案怎麼來的)
 5. [怎麼看結果](#5-怎麼看結果)
 6. [可以做的實驗](#6-可以做的實驗)
@@ -41,19 +41,16 @@ Isaac Sim 裡有一顆馬達，轉軸上固定一根連桿，受重力下垂，�
 
 | | 做什麼 | 在哪裡 |
 |---|---|---|
-| **Isaac Sim 5.1** | 物理模擬，馬達和連桿在這裡動 | 雲端主機 (或實驗室電腦) 上，需要 NVIDIA GPU |
+| **Isaac Sim 5.1** | 物理模擬，馬達和連桿在這裡動 | 雲端主機 (或自己電腦) 上，需要 NVIDIA GPU |
 | **ROS 2 容器** | 收資料、訓練、比對 (ROS 2 Humble、PyTorch 等都裝好了) | 同一台主機上，用 `./run_docker.sh` 進入 |
 
 ### 在 glows.ai 上 (課堂用)
 
-1. 照老師的說明，從老師提供的 **Team Snapshot** 開一台 instance
+1. 用 **VS Code Remote-SSH** 連進去 (改程式、看圖、開終端機比較方便)
 2. 用 **TurboVNC** 連進桌面 (開 Isaac 的畫面用)
-3. 建議再用 **VS Code Remote-SSH** 連進去 (改程式、看圖、開終端機比較方便)
-4. 專案在 `~/projects/motor_rod_sysid`
+3. 專案在 `~/motor_rod_sysid`
 
-> 用完記得 **Take Snapshot 並勾選自動釋放**，不然會一直計費。資料 (`results/`) 也存在 snapshot 裡。
-
-### 在實驗室電腦上
+### 在自己電腦上
 
 需要 Isaac Sim 5.1 (裝在 `~/isaac-sim`) 和 Docker (使用者在 `docker` 群組)。
 同一個網路上有其他人也在跑時，每個人要用不同的 `ROS_DOMAIN_ID` (0–101)，Isaac 和容器要設一樣的數字，
@@ -67,16 +64,18 @@ Isaac Sim 裡有一顆馬達，轉軸上固定一根連桿，受重力下垂，�
 
 ### 步驟 1：開 Isaac，按 Play
 
-- **glows.ai**：在 VNC 桌面點 **Isaac Sim (VirtualGL)**
-- **實驗室電腦**：`~/isaac-sim/isaac-sim.sh`
+- **glows.ai**：在 VNC 桌面打開 terminal，執行 `cd ~/isaacsim && ./isaac-sim.selector.sh`，選擇 rosbridge & humble
+- **自己電腦**：`~/isaac-sim/isaac-sim.sh`
 
 開好後 File → Open → `isaac_usd/motor_rod.usd`，按左邊的 **Play ▶**。連桿應該靜止下垂。
+
+> GUI 是用來**看**場景的。真正收資料 (步驟 4) 要改用無頭模式，不然會很慢。
 
 ### 步驟 2：進入 ROS 2 容器
 
 ```bash
-cd ~/projects/motor_rod_sysid          # 實驗室電腦: 放專案的位置
-./run_docker.sh                        # 進入容器 (第一次會自動 build, 約 5-10 分鐘)
+cd ~/motor_rod_sysid          # 自己電腦: 換成放專案的位置
+./run_docker.sh               # 進入容器 (第一次會自動 build, 約 5-10 分鐘)
 ```
 
 以下都在容器裡 (提示字元是 `(motor-rod)`)。**第一次**要先建置 ROS package：
@@ -105,9 +104,24 @@ python3 my_signals.py
 
 ### 步驟 4：收資料
 
-Isaac 先按 Play，在終端執行收資料程式。
+**收資料要用無頭模式 (不開 Isaac 畫面)。** Isaac 每一個 frame 才前進 1/60 秒，GUI 每個 frame 都要繪圖、
+再經過 VNC 傳到你的螢幕，在 glows.ai 上只剩每秒 7~8 個 frame，4 回合就要跑 8 分鐘。
+無頭模式不繪圖，固定跟牆上時鐘一樣快 (1 倍即時)。
+
+1. 把 GUI 的 Isaac **關掉** (兩個 Isaac 同時開，會收到兩份 `/joint_states`)
+2. 在主機的終端機 (**不是**容器裡) 開無頭 Isaac，看到 `[run_headless] Play.` 就好，這個終端機不要關：
+   ```bash
+   cd ~/motor_rod_sysid
+   isaac_scripts/isaac_python.sh isaac_scripts/run_headless.py
+   ```
+3. 在容器裡確認速度，`average rate` 要接近 **60** (按 Ctrl+C 結束)：
+   ```bash
+   ros2 topic hz /joint_states
+   ```
+4. 收資料：
+
 ```bash
-ros2 run motor_rod data_collector train     # 訓練集, 預設 40 回合約 12 分鐘
+ros2 run motor_rod data_collector train     # 訓練集, 預設 40 回合約 15 分鐘
 ros2 run motor_rod data_collector test      # 測試集, 預設 5 回合約 1.5 分鐘
 ```
 
@@ -359,15 +373,16 @@ A' = T⁻¹ A T,   B' = T⁻¹ B,   C' = C T,   D' = D
 
 | 狀況 | 解法 |
 |---|---|
-| `ros2 topic echo /joint_states` 沒有反應 | Isaac 有沒有按 Play？兩邊的 `ROS_DOMAIN_ID` 一樣嗎？ |
+| `ros2 topic echo /joint_states` 沒有反應 | Isaac 有沒有在跑？(GUI 要按 Play；無頭模式要看到 `[run_headless] Play.`) 兩邊的 `ROS_DOMAIN_ID` 一樣嗎？ |
 | 出現 `sequence size exceeds remaining buffer` | 無害，不用理它 |
 | 收資料時 `漏掉的步數` 不是 0，或延遲不是 1 步 | 電腦太忙或 Isaac 卡住。關掉其他程式，重收這一份資料 |
 | `擺角 ... 超過 1.2 rad, 剩下的激勵改送 0 V` | 振幅太大，把 `AMPLITUDE` 調小 |
 | `my_signals.py 設定有錯: ...` | 照訊息修改 `my_signals.py` (名稱打錯、值超過 ±1 等)，先用 `python3 my_signals.py` 檢查 |
 | `找不到 .../train.csv` | 還沒收資料，或 `EXPERIMENT` 名稱跟收資料時不一樣 |
-| `沒有靜止` 的錯誤 | 在 Isaac 按 Stop 再按 Play，重跑收集器 |
-| `./run_docker.sh` 說 permission denied | 使用者不在 docker 群組 |
-| 圖沒有跳出視窗 | 正常，圖都存成 PNG 在 `results/<實驗名稱>/plots/`，用 VS Code 點開 |
+| `沒有靜止` 的錯誤 | 重開 Isaac：在無頭 Isaac 的終端機按 Ctrl+C，重跑 `run_headless.py`，再重跑收集器 |
+| 收資料很慢 (`ros2 topic hz /joint_states` 遠低於 60) | 用的是 GUI 的 Isaac。關掉它，改用無頭模式 (步驟 4) |
+| 改了 `config.py` 沒生效 | 第一次 build 沒加 `--symlink-install`；`rm -rf build install log` 後重新 `colcon build --symlink-install` |
+| 圖沒有跳出視窗 | 正常，圖都存成 PNG 在 `results/<實驗名稱>/plots/`，可用 VS Code 點開 |
 
 ---
 
@@ -402,7 +417,6 @@ motor_rod_sysid/
 | `model_type` | `"linear"` 或 `"nonlinear"` (大振幅時用) |
 | `state_dim`, `target_cols` | 模型階數、量測輸出 (改成 `("pos_motor",)` 只量角度) |
 | `detailed_report` | `True` 時 `extract_abcd.py` 印完整報告 |
-| (改了 `config.py` 沒生效) | 第一次 build 沒加 `--symlink-install`；`rm -rf build install log` 後重新 `colcon build --symlink-install` |
 | `abort_angle` | 擺角超過就停止激勵 |
 | 機構、馬達、`physics_hz` | **改了要重新產生場景** (下一節)，否則 Isaac 和答案會對不上 |
 
@@ -412,24 +426,7 @@ motor_rod_sysid/
 isaac_scripts/isaac_python.sh isaac_scripts/build_scene.py     # 依 config.py 寫出 isaac_usd/motor_rod.usd
 ```
 
-`isaac_python.sh` 預設 Isaac 在 `~/isaac-sim`，其他位置用 `ISAAC_SIM=/path ...`。
 質量、慣量由 `plant.mass_properties()` 算，跟答案用同一份公式。
-
-不開 GUI 跑 Isaac (SSH、沒有螢幕時)：
-
-```bash
-isaac_scripts/isaac_python.sh isaac_scripts/run_headless.py
-```
-
-### 準備 glows.ai 的 Team Snapshot
-
-1. 用 glows.ai 官方 image「Isaac Sim 5.1.0 (For VM, Ubuntu 24.04, Driver 580)」開 instance (RTX 4090 即可)
-2. 安裝 Docker：`sudo apt install -y docker.io && sudo usermod -aG docker $USER`，重新登入
-3. 把專案放到 `~/projects/motor_rod_sysid`，執行 `./run_docker.sh build`，進容器 `colcon build --symlink-install`
-4. 照第 2 節完整跑一次，確認 `漏掉的步數: 0`、延遲 1 步
-5. Instances → ≡ → Take Snapshot，學生從 Team snapshot 開
-
-Isaac 若是用 pip 裝在 conda 環境 (沒有 `python.sh`)，GUI 照常用桌面圖示開；`isaac_python.sh` 不適用。
 
 ### 技術備註
 
@@ -439,7 +436,8 @@ Isaac 若是用 pip 裝在 conda 環境 (沒有 `python.sh`)，GUI 照常用桌�
   存檔時會用最小平方法驗證延遲。
 - **ROS 2 通訊**：容器用 `--network host`，並用 [docker/fastdds_udp.xml](docker/fastdds_udp.xml) 強制 Fast DDS 只走 UDP；
   否則會走共享記憶體，出現「`ros2 topic list` 看得到、`echo` 收不到」。
-- **無頭模式有 GPU 時**：`run_headless.py` 關掉 viewport 繪圖，否則 RTX 每個 frame 都在畫，只剩約 0.6 倍即時。
+- **無頭模式**：`run_headless.py` 關掉 viewport 繪圖 (場景沒有相機，不需要畫面)，並用牆上時鐘節流在 1 倍即時。
+  不關的話，即使沒有視窗，RTX 每個 frame 都在繪圖，也會比即時慢。
 - **場景設定**：重力明確寫在場景裡；關節阻尼 = B + Kt·Ke/R (USD 單位是每度，寫入 c·π/180)；
   連桿的 PhysX 預設阻尼 (0.05) 設為 0；沒有碰撞體。電壓 → 力矩的 Kt/R 在收集器裡乘。
 - **進階 (需改 config.py)**：大振幅非線性 (`AMPLITUDE = 1.5`、`abort_angle = 1.6`、`model_type = "nonlinear"`、
