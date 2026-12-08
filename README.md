@@ -90,6 +90,12 @@ colcon build --symlink-install && source install/setup.bash
 ros2 topic echo /joint_states --once   # 會印出 name: motor、position、velocity
 ```
 
+可透過 ROS2 指令控制馬達：
+
+```bash
+ros2 topic pub --rate 30 /joint_command sensor_msgs/msg/JointState "{name: [motor], effort: [0.2]}"
+```
+
 > 想再開一個終端機進同一個容器：`./run_docker.sh shell`
 
 ### 步驟 3：設計並預覽輸入訊號
