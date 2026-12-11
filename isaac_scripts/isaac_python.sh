@@ -1,8 +1,8 @@
 #!/bin/bash
 # 用 Isaac Sim 內建的 Python 跑本目錄的腳本, 並先載入 Isaac 自帶的 ROS 2 函式庫。
 #
-#   isaac_scripts/isaac_python.sh isaac_scripts/build_scene.py
-#   isaac_scripts/isaac_python.sh isaac_scripts/run_headless.py
+#   isaac_scripts/isaac_python.sh isaac_scripts/build_scene.py     # 寫場景 USD, 給 GUI 開
+#   isaac_scripts/isaac_python.sh isaac_scripts/run_headless.py    # 無頭模式
 
 set -e
 if [ -z "$ISAAC_SIM" ]; then

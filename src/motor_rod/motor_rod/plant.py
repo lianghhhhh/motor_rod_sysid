@@ -15,9 +15,24 @@
 
     y = C x,  C = I (量角度和角速度) 或 [1, 0] (只量角度),  D = 0
 
-離散化: 控制器每 dt 秒送一次電壓並保持不變 (零階保持, ZOH), 所以
+離散化: 一列資料 = PhysX 走一個物理步 (h = dt), 所以答案是 PhysX 這一步實際做的計算,
+不是 ZOH。PhysX 的 TGS 求解器一步分兩段 (N = config.solver_position_iterations):
 
-    A_d = e^{A_c dt},   B_d = (integral_0^dt e^{A_c s} ds) B_c,   C_d = C,   D_d = D
+    1. 重力力矩、馬達力矩一次加到角速度上:   omega' = omega + h (-k theta + b V) / J
+    2. 關節阻尼 c 分 N 個小段隱式求解, 每段 h/N:
+           omega_i = r omega_{i-1},   theta_i = theta_{i-1} + (h/N) omega_i,   r = 1 / (1 + h c / (N J))
+
+整理成矩陣 (s = r (1 - r^N) / (N (1 - r)), 是 N 段平均下來的角速度比例):
+
+    A_d = [[1 - h s h k/J,   h s],      B_d = [[h s h b/J],
+           [  - r^N h k/J,   r^N]]             [  r^N h b/J]]
+
+N = 32 (PhysX 預設) 時實測 A、B 跟這個公式差約 0.02%。N 很小 (例如 1) 時 TGS 的細節
+不完全照這個模型, 公式會差幾 %, 所以 config 固定用 32。
+
+對照: 理想的零階保持 (ZOH) 離散化是 A = e^{A_c h}, B = (integral_0^h e^{A_c s} ds) B_c (zoh())。
+PhysX 的公式和 ZOH 很接近, 但 B 的第一個元素 (電壓 -> 角度) 約是 ZOH 的 2 倍,
+因為角度是用「這一步結束時」的角速度積出來的。describe() 會把兩者並列。
 
 
 J 是轉動部分對轉軸的轉動慣量, 由轉子 (實心圓柱) 與連桿 (長方體, 平行軸定理) 相加。
@@ -124,10 +139,42 @@ def zoh(A_c, B_c, dt: float):
     return phi[:n, :n], phi[:n, n:]
 
 
+def physx_step(cfg: ExperimentConfig):
+    """PhysX (TGS) 走一個物理步的 (A_d, B_d), 推導見檔案開頭。"""
+    import numpy as np
+    p = physical_constants(cfg)
+    J, k, c, b = p["J"], p["k"], p["c"], p["b"]
+    h, n = cfg.dt, cfg.solver_position_iterations
+    r = 1.0 / (1.0 + h * c / (n * J))
+    rn = r ** n
+    s = r * (1.0 - rn) / (n * (1.0 - r))
+    A = np.array([[1.0 - h * s * h * k / J, h * s],
+                  [-rn * h * k / J, rn]])
+    B = np.array([[h * s * h * b / J],
+                  [rn * h * b / J]])
+    return A, B
+
+
+def physx_step_inverse(A, B, cfg: ExperimentConfig):
+    """physx_step 的反運算: 從 (真實座標下的) 離散 A、B 反推 k/J, c/J, b/J。
+
+    只用第二列: A[1,1] = r^N, A[1,0] = -r^N h k/J, B[1,0] = r^N h b/J。
+    不能用 ZOH 的反運算 (矩陣對數), 資料不是 ZOH 產生的, c/J 會偏差約 10%。
+    """
+    h, n = cfg.dt, cfg.solver_position_iterations
+    rn = float(A[1, 1])
+    r = rn ** (1.0 / n)
+    return {
+        "k/J": -float(A[1, 0]) / (rn * h),
+        "c/J": n * (1.0 / r - 1.0) / h,
+        "b/J": float(B[1, 0]) / (rn * h),
+    }
+
+
 def discrete_abcd(cfg: ExperimentConfig):
-    """離散時間 (A_d, B_d, C_d, D_d), 取樣週期 cfg.dt。這就是要對的答案。"""
-    A_c, B_c, C, D = continuous_abcd(cfg)
-    A_d, B_d = zoh(A_c, B_c, cfg.dt)
+    """離散時間 (A_d, B_d, C_d, D_d), 取樣週期 cfg.dt。這就是要對的答案 (PhysX 一個物理步)。"""
+    _, _, C, D = continuous_abcd(cfg)
+    A_d, B_d = physx_step(cfg)
     return A_d, B_d, C, D
 
 
@@ -138,6 +185,7 @@ def describe(cfg: ExperimentConfig) -> str:
     p = physical_constants(cfg)
     A_c, B_c, C, D = continuous_abcd(cfg)
     A_d, B_d, _, _ = discrete_abcd(cfg)
+    A_z, B_z = zoh(A_c, B_c, cfg.dt)
     lines = [
         "物理常數",
         f"  J (轉動慣量)        = {p['J']:.6f} kg*m^2",
@@ -151,11 +199,16 @@ def describe(cfg: ExperimentConfig) -> str:
         f"A_c =\n{A_c}",
         f"B_c =\n{B_c}",
         "",
-        f"離散時間 (ZOH, dt = {cfg.dt:.6f} s)  x[k+1] = A x[k] + B u[k],  y = C x + D u",
+        f"離散時間 (PhysX 一個物理步, dt = {cfg.dt:.6f} s, TGS N = {cfg.solver_position_iterations})"
+        f"  x[k+1] = A x[k] + B u[k],  y = C x + D u",
         f"A =\n{A_d}",
         f"B =\n{B_d}",
         f"C =\n{C}",
         f"D =\n{D}",
         f"離散極點 = {np.linalg.eigvals(A_d)}",
+        "",
+        "對照: 理想 ZOH 離散化 (不是答案, 只是比較; B 的第一個元素差約 2 倍)",
+        f"A_zoh =\n{A_z}",
+        f"B_zoh =\n{B_z}",
     ]
     return "\n".join(lines)

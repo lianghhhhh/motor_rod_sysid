@@ -21,18 +21,17 @@ import os
 import sys
 import unicodedata
 
-# 放在最前面: 永遠用 src/ 裡的 config.py, 不會用到 install/ 裡舊的副本
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src", "motor_rod"))
 
 import numpy as np  # noqa: E402
-import pandas as pd  # noqa: E402
 import torch  # noqa: E402
 
 from motor_rod import plant, ss_tools  # noqa: E402
 from motor_rod.analysis import least_squares_ab  # noqa: E402
 from motor_rod.config import DEFAULT_CONFIG as cfg  # noqa: E402
 from motor_rod.model import Scaler, load_model  # noqa: E402
-from motor_rod.plots import plt, save, show  # noqa: E402
+from motor_rod.motors import read_all  # noqa: E402
+from motor_rod.plots import plt, save  # noqa: E402
 
 np.set_printoptions(precision=6, suppress=True, linewidth=120)
 LINE = "=" * 64
@@ -111,7 +110,7 @@ def concise_report(learned, answer, transformed, eq_info):
     if transformed is not None:
         print("\n最大誤差: " + ", ".join(f"{k} {v.max():.2f}%" for k, v in errs.items() if k != "D"))
         if "pos_motor" in cfg.target_cols and errs["B"][0, 0] > 2:
-            print("  B 的第一個元素很小 (一步之內角度的變化), 對 PhysX 的積分方式很敏感, 差幾 % 是正常的;")
+            print("  B 的第一個元素很小 (一步之內角度的變化), 在資料裡的訊號最弱, 誤差通常比其他元素大;")
             print("  其他元素在 1% 以內就代表辨識成功 (見 README 第 5 節)。")
     print("\n完整報告 (原始 ABCD、脈衝響應、反推 J/k/c、最小平方對照組): config.py 設 detailed_report = True")
 
@@ -175,11 +174,14 @@ def detailed_report(learned, answer, transformed, eq_info):
     if transformed is None:
         print("需要第 3 部分的座標轉換, 略過")
     else:
-        Ac, Bc = ss_tools.to_continuous(transformed[0], transformed[1], dt)
+        # 資料是 PhysX 一個物理步產生的, 用 plant.physx_step 的反運算 (不是 ZOH 的矩陣對數)
+        inv = plant.physx_step_inverse(transformed[0], transformed[1], cfg)
+        kJ, cJ, bJ = inv["k/J"], inv["c/J"], inv["b/J"]
+        Ac = np.array([[0.0, 1.0], [-kJ, -cJ]])
+        Bc = np.array([[0.0], [bJ]])
         print(f"連續時間 A_c =\n{Ac}\n連續時間 B_c =\n{Bc}")
         A_ct, B_ct, _, _ = plant.continuous_abcd(cfg)
         print(f"答案     A_c =\n{A_ct}\n答案     B_c =\n{B_ct}")
-        kJ, cJ, bJ = -Ac[1, 0], -Ac[1, 1], Bc[1, 0]
         J = consts["b"] / bJ
         print(f"\n  k/J = {kJ:9.4f}   (答案 {consts['k'] / consts['J']:.4f})")
         print(f"  c/J = {cJ:9.4f}   (答案 {consts['c'] / consts['J']:.4f})")
@@ -192,8 +194,8 @@ def detailed_report(learned, answer, transformed, eq_info):
     # ------------------------------------------------------------------
     section("5. 對照組: 直接最小平方法 (狀態 theta, omega 都量得到時的捷徑)")
     ls = None
-    if set(cfg.target_cols) >= {"pos_motor", "vel_motor"} and os.path.exists(cfg.data_file):
-        df = pd.read_csv(cfg.data_file)
+    df = read_all("train", cfg, verbose=False) if set(cfg.target_cols) >= {"pos_motor", "vel_motor"} else None
+    if df is not None:
         A_ls, B_ls, rms = least_squares_ab(df, cfg.input_cols[0])
         ls = (A_ls, B_ls)
         print(f"x[k+1] = A x[k] + B u[k] 一步預測殘差 RMS {rms:.2e}")
@@ -218,8 +220,8 @@ def bode_plot(learned, answer):
     p = C_t.shape[0]
     fig, axes = plt.subplots(2, p, figsize=(6 * p, 7), squeeze=False)
     for i, name in enumerate(cfg.target_cols):
-        for H, style, label in ((H_t, "b-", "answer (ZOH of physics model)"), (H_l, "r--", "learned NSSM")):
-            axes[0, i].semilogx(freqs, 20 * np.log10(np.abs(H[:, i, 0])), style, label=label)
+        for H, style, legend in ((H_t, "b-", "answer (PhysX step of physics model)"), (H_l, "r--", "learned NSSM")):
+            axes[0, i].semilogx(freqs, 20 * np.log10(np.abs(H[:, i, 0])), style, label=legend)
             axes[1, i].semilogx(freqs, np.degrees(np.unwrap(np.angle(H[:, i, 0]))), style)
         axes[0, i].axvline(consts["fn_hz"], color="gray", ls=":")
         axes[1, i].axvline(consts["fn_hz"], color="gray", ls=":")
@@ -230,13 +232,14 @@ def bode_plot(learned, answer):
         axes[0, i].grid(True, which="both")
         axes[1, i].grid(True, which="both")
     axes[0, 0].legend()
-    fig.suptitle(f"Bode: answer vs learned ({cfg.model_type}, dim {cfg.state_dim}); gray dotted = natural freq")
+    fig.suptitle(f"{cfg.experiment} Bode: answer vs learned ({cfg.model_type}, dim {cfg.state_dim}); gray dotted = natural freq")
     save(fig, os.path.join(cfg.plot_dir, f"bode_{cfg.model_type}_dim{cfg.state_dim}.png"))
 
 
 def main():
     if not os.path.exists(cfg.model_path):
-        sys.exit(f"找不到模型 {os.path.abspath(cfg.model_path)}, 先跑 train.py")
+        sys.exit(f"找不到模型 {os.path.abspath(cfg.model_path)}, 先跑 python3 train.py")
+    print(f"實驗 {cfg.experiment}: {os.path.abspath(cfg.model_path)}")
     model = load_model(cfg)
     scaler = Scaler.load(cfg.scaler_path)
 
@@ -262,7 +265,6 @@ def main():
              A_true=A_t, B_true=B_t, C_true=C_t, D_true=D_t, **extra)
     print(f"矩陣已存到 {os.path.abspath(cfg.matrix_path)}")
     print("下一步: python3 validate.py")
-    show()
 
 
 if __name__ == "__main__":

@@ -9,10 +9,6 @@
 # build (在 repo 根目錄; run_docker.sh 第一次執行時找不到 image 也會自動 build):
 #   docker build -t motor-rod-sysid:humble docker/
 #
-# 發布到 registry 讓學生直接 pull (選用):
-#   docker tag motor-rod-sysid:humble <registry>/<name>/motor-rod-sysid:humble
-#   docker push <registry>/<name>/motor-rod-sysid:humble
-#
 # 版本說明:
 #   - numpy<2: ROS 2 Humble 的 Python 套件是對 numpy 1.x 編的
 #   - setuptools<70: colcon build 需要

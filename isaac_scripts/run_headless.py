@@ -1,8 +1,12 @@
-"""無頭開啟場景並按 Play (收資料用這個, 不要用 GUI)。改寫自 sim2real2sim/scripts/isaac_headless.py。
+"""無頭模式: 照 experiment.py 的 NUM_MOTORS 蓋場景並按 Play。不看畫面、想收得快時用 (固定 1 倍即時);
+平常收資料用 build_scene.py + Isaac GUI (見 README 步驟 2)。兩個不要同時開。
+改寫自 sim2real2sim/scripts/isaac_headless.py。
 
-    isaac_scripts/isaac_python.sh isaac_scripts/run_headless.py [--usd isaac_usd/motor_rod.usd] [--seconds 0]
+    isaac_scripts/isaac_python.sh isaac_scripts/run_headless.py               # 台數 = experiment.py 的 NUM_MOTORS
+    isaac_scripts/isaac_python.sh isaac_scripts/run_headless.py --usd x.usd   # 改開現成的 USD 檔
+    isaac_scripts/isaac_python.sh isaac_scripts/run_headless.py --seconds 60  # 跑 60 秒就停 (0 = 到 Ctrl+C)
 
---seconds 0 = 一直跑到 Ctrl+C。
+改了 NUM_MOTORS 之後要重開這支 (Ctrl+C 後重跑), 場景才會變。
 ROS_DOMAIN_ID 從環境變數繼承, 沒設就用場景裡的預設值 (config.ros_domain_id), 要跟容器一致。
 
 無頭模式下 Isaac 會「能跑多快跑多快」(遠超過即時), 這樣 ROS 來回的時間就不夠,
@@ -18,14 +22,18 @@ import time
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 p = argparse.ArgumentParser()
-p.add_argument("--usd", default=os.path.join(REPO, "isaac_usd", "motor_rod.usd"))
+p.add_argument("--usd", default="", help="開現成的 USD (預設: 照 NUM_MOTORS 直接蓋場景)")
 p.add_argument("--seconds", type=float, default=0.0)
 p.add_argument("--rtf", type=float, default=1.0, help="即時倍率 (1.0 = 跟牆上時鐘同速)")
 args = p.parse_args()
 
-usd_path = os.path.abspath(os.path.expanduser(args.usd))
-if not os.path.isfile(usd_path):
+usd_path = os.path.abspath(os.path.expanduser(args.usd)) if args.usd else ""
+if usd_path and not os.path.isfile(usd_path):
     sys.exit(f"找不到 USD: {usd_path}")
+sys.path.insert(0, os.path.join(REPO, "src", "motor_rod"))
+from motor_rod.motors import motor_configs  # noqa: E402
+
+n_motors = len(motor_configs())     # experiment.py / my_signals.py 有錯就在開 Isaac 之前停下
 os.environ.setdefault("RMW_IMPLEMENTATION", "rmw_fastrtps_cpp")
 
 from isaacsim import SimulationApp  # noqa: E402
@@ -39,10 +47,21 @@ import omni.usd  # noqa: E402
 from isaacsim.core.utils.extensions import enable_extension  # noqa: E402
 
 enable_extension("isaacsim.ros2.bridge")
+enable_extension("isaacsim.core.nodes")
 app.update()
 
-print(f"[run_headless] 開啟 {usd_path}", flush=True)
-omni.usd.get_context().open_stage(usd_path)
+ctx = omni.usd.get_context()
+if usd_path:
+    print(f"[run_headless] 開啟 {usd_path}", flush=True)
+    ctx.open_stage(usd_path)
+else:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import scene  # noqa: E402
+
+    ctx.new_stage()
+    app.update()
+    scene.build(ctx.get_stage(), n_motors)
+    print(f"[run_headless] 場景: {scene.describe(n_motors)}", flush=True)
 for _ in range(30):
     app.update()
 

@@ -1,16 +1,19 @@
 """實驗設定。
 
-場景產生器 (isaac_scripts/build_scene.py)、答案 (plant.py)、ROS 收資料 node、
+場景 (isaac_scripts/scene.py)、答案 (plant.py)、收資料 (collect.py)、
 訓練與比對腳本全部 import 這一份, 所以「Isaac 裡的機構」和「正確答案的 ABCD」
-永遠用同一組物理參數。所有腳本都不吃命令列參數, 要改設定就改這個檔案再重跑。
+永遠用同一組物理參數。要改設定就改這個檔案再重跑。
+user的設定在專案根目錄的 experiment.py (實驗名稱、幾台馬達、每台的訊號) 與 my_signals.py (訊號),
+由 user_config.py 讀進來並檢查, 這裡不用改。
 
 單位一律 SI: 公尺、公斤、秒、弧度、伏特、安培、牛頓米。
 """
 
-import importlib.util
 import os
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Tuple
+
+from . import user_config
 
 
 def _repo_root() -> str:
@@ -30,30 +33,25 @@ def _repo_root() -> str:
 REPO_ROOT = _repo_root()
 
 
-def _load_student_signals():
-    """讀專案根目錄的 my_signals.py。"""
-    path = os.path.join(REPO_ROOT, "my_signals.py")
-    spec = importlib.util.spec_from_file_location("my_signals", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-_SIGNALS = _load_student_signals()
+# experiment.py + my_signals.py, 已檢查過 (有錯在這裡就結束)。motors.py 把每台馬達換成自己的 config。
+USER = user_config.load(REPO_ROOT)
 
 
 @dataclass(frozen=True)
 class ExperimentConfig:
     # ------------------------------------------------------------------
-    # 輸入訊號: 從 my_signals.py 讀, 不要在這裡改。
-    # 一輪實驗的所有輸出 (資料、模型、矩陣、圖) 都放在 results/<experiment>/。
+    # 輸入訊號: 從 experiment.py 與 my_signals.py 讀, 不要在這裡改。
+    # experiment = 輸出資料夾 results/<experiment>/ (experiment.py 的 EXPERIMENT)。
+    # motor = 第幾台馬達 (1, 2, ...), 資料在 results/<experiment>/motor<n>/; 0 = 整個實驗 (模型、圖)。
+    # 每台馬達的 config 由 motors.py 產生。亂數種子含 motor: 每台的波形都不一樣。
     # ------------------------------------------------------------------
-    experiment: str = _SIGNALS.EXPERIMENT
-    amplitude: float = _SIGNALS.AMPLITUDE
-    train_signals: Tuple[Tuple[str, int], ...] = tuple(tuple(x) for x in _SIGNALS.TRAIN)
-    test_signals: Tuple[Tuple[str, int], ...] = tuple(tuple(x) for x in _SIGNALS.TEST)
-    builtin_signals: Dict[str, Tuple[float, float]] = field(default_factory=lambda: dict(_SIGNALS.BUILTIN))
-    custom_signals: Dict[str, Callable] = field(default_factory=lambda: dict(_SIGNALS.CUSTOM))
+    experiment: str = USER["experiment"]
+    motor: int = 0
+    amplitude: float = USER["amplitude"]
+    train_signals: Tuple[Tuple[str, int], ...] = ()
+    test_signals: Tuple[Tuple[str, int], ...] = ()
+    builtin_signals: Dict[str, Tuple[float, float]] = field(default_factory=lambda: dict(USER["builtin"]))
+    custom_signals: Dict[str, Callable] = field(default_factory=lambda: dict(USER["custom"]))
     fade_in_steps: int = 12         # 激勵開頭的升餘弦淡入 0.2 s (0 = 關閉)
 
     # ------------------------------------------------------------------
@@ -79,7 +77,7 @@ class ExperimentConfig:
     #   tau     = Kt i - B w        = (Kt/R) V - (B + Kt Ke / R) w
     #
     # 所以「電壓 -> 力矩」是一個常數增益 Kt/R, 反電動勢變成黏滯阻尼 Kt Ke / R。
-    # 增益由收集器 (data_collection.py) 乘上去; 阻尼 B + Kt Ke/R 寫進 USD 的關節阻尼,
+    # 增益由收集器 (collect.py) 乘上去; 阻尼 B + Kt Ke/R 寫進 USD 的關節阻尼,
     # 由 PhysX 在每個物理步內隱式積分。
     # ------------------------------------------------------------------
     motor_R: float = 1.5            # 電樞電阻 (ohm)
@@ -89,14 +87,19 @@ class ExperimentConfig:
     max_voltage: float = 6.0        # 驅動器電壓上限 (V)
 
     # ------------------------------------------------------------------
-    # 時序 (詳見 README 第 9 節「技術備註」)。一列資料 = 一個 Isaac frame = dt = 1/60 s。
-    # 每個 frame 內 PhysX 走 physics_hz / graph_hz = 20 個小步 (細分才會接近 ZOH 答案)。
-    # 命令晚一個 frame 才生效 -> command_delay_steps = 1, 收集器存檔時會自動驗證。
-    # 改這裡要重新產生場景 (isaac_scripts/build_scene.py)。
+    # 時序 (詳見 README 第 9 節「技術備註」)。一列資料 = 一個 PhysX 物理步 = dt = 1/60 s。
+    # Action Graph 用 OnPhysicsStep 觸發: 每走一個物理步, 收命令、發狀態各一次。
+    # 正確答案是 PhysX 這一步的離散公式 (plant.py 的 physx_step), 不是 ZOH。
+    # 命令晚一個物理步才生效 -> command_delay_steps = 1, 收集器存檔時會自動驗證。
+    # 改這裡要重新產生場景 (isaac_scripts/build_scene.py)。physics_hz 跟 graph_hz 要相等。
     # ------------------------------------------------------------------
-    physics_hz: int = 1200
+    physics_hz: int = 60
     graph_hz: int = 60
     dt: float = 1.0 / 60.0
+    # PhysX TGS 求解器每個物理步裡解關節阻尼的次數 (articulation 的 solverPositionIterationCount)。
+    # 32 = PhysX 預設值, plant.physx_step 的公式在 32 實測誤差約 0.02%。場景和答案都讀這個值。
+    # (設成 1 時 TGS 的位置更新不是單純的 theta + h omega, 公式會差約 6%, 不要用。)
+    solver_position_iterations: int = 32
     command_delay_steps: int = 1
 
     # ------------------------------------------------------------------
@@ -154,7 +157,7 @@ class ExperimentConfig:
     # True:  另外印原始 ABCD、極點、馬可夫參數、反推物理常數、最小平方對照組、傳遞函數 (進階討論用)。
     detailed_report: bool = False
     markov_steps: int = 6           # 印出幾個馬可夫參數 (脈衝響應) 比較 (detailed_report)
-    viz_test_episodes: Tuple[int, ...] = (0, 1)
+    viz_test_episodes: Tuple[int, ...] = (0,)   # validate.py 每台馬達畫哪幾個測試回合
 
     # ------------------------------------------------------------------
     # 衍生值
@@ -176,8 +179,11 @@ class ExperimentConfig:
         return os.path.join(REPO_ROOT, "results", self.experiment)
 
     @property
-    def data_dir(self) -> str:
-        return os.path.join(self.experiment_dir, "data")
+    def motor_dir(self) -> str:
+        """results/<experiment>/motor<n>/: 這台馬達的 train.csv 與 test.csv。"""
+        if self.motor < 1:
+            raise ValueError("motor_dir 只有單台馬達的 config 才有 (motors.motor_configs())")
+        return os.path.join(self.experiment_dir, f"motor{self.motor}")
 
     @property
     def model_dir(self) -> str:
@@ -188,12 +194,12 @@ class ExperimentConfig:
         return os.path.join(self.experiment_dir, "plots")
 
     @property
-    def data_file(self) -> str:
-        return os.path.join(self.data_dir, "train.csv")
+    def train_file(self) -> str:
+        return os.path.join(self.motor_dir, "train.csv")
 
     @property
     def test_file(self) -> str:
-        return os.path.join(self.data_dir, "test.csv")
+        return os.path.join(self.motor_dir, "test.csv")
 
     @property
     def model_path(self) -> str:

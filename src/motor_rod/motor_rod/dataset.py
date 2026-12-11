@@ -5,13 +5,17 @@ import pandas as pd
 import torch
 
 
-def load_episodes(path: str, cfg):
-    """讀 CSV, 回傳 u [N, T, m], y [N, T, p] (物理單位) 與每回合的 signal_type。"""
-    df = pd.read_csv(path)
+def load_episodes(data, cfg):
+    """data: CSV 路徑或 DataFrame (例如 motors.read_all 的結果)。
+
+    回傳 u [N, T, m], y [N, T, p] (物理單位)、每回合的 signal_type、每回合是哪台馬達 (沒有 motor 欄就是 "?")。
+    """
+    df = pd.read_csv(data) if isinstance(data, str) else data
+    where = data if isinstance(data, str) else "資料"
     missing = [c for c in cfg.input_cols + cfg.target_cols if c not in df.columns]
     if missing:
-        raise ValueError(f"{path} 沒有欄位 {missing}")
-    us, ys, kinds, dropped = [], [], [], 0
+        raise ValueError(f"{where} 沒有欄位 {missing}")
+    us, ys, kinds, motors, dropped = [], [], [], [], 0
     for _, g in df.groupby("episode_id"):
         if len(g) != cfg.seq_len:
             dropped += 1
@@ -19,11 +23,12 @@ def load_episodes(path: str, cfg):
         us.append(g[list(cfg.input_cols)].to_numpy(dtype=np.float32))
         ys.append(g[list(cfg.target_cols)].to_numpy(dtype=np.float32))
         kinds.append(g["signal_type"].iloc[0] if "signal_type" in g else "?")
+        motors.append(g["motor"].iloc[0] if "motor" in g else "?")
     if dropped:
         print(f"注意: {dropped} 個回合長度不是 {cfg.seq_len}, 已略過")
     if not us:
-        raise ValueError(f"{path} 沒有長度為 {cfg.seq_len} 的回合 (episode_len + reset_len)")
-    return torch.tensor(np.array(us)), torch.tensor(np.array(ys)), kinds
+        raise ValueError(f"{where} 沒有長度為 {cfg.seq_len} 的回合 (episode_len + reset_len)")
+    return torch.tensor(np.array(us)), torch.tensor(np.array(ys)), kinds, motors
 
 
 def stratified_split(kinds, val_ratio: float):

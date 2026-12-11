@@ -14,11 +14,6 @@ setup(
     zip_safe=True,
     maintainer='winter_lab',
     maintainer_email='winter_lab@todo.todo',
-    description='Motor + rod system identification in Isaac Sim: data collection over ROS 2.',
+    description='Motor + rod system identification in Isaac Sim (shared library; scripts are in the repo root).',
     license='TODO: License declaration',
-    entry_points={
-        'console_scripts': [
-            'data_collector = motor_rod.data_collection:main',
-        ],
-    },
 )

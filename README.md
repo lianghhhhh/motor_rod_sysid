@@ -1,23 +1,37 @@
 # 馬達連桿系統辨識：用 Isaac Sim 收資料、訓練模型、比對 ABCD 矩陣
 
-Isaac Sim 裡有一顆馬達，轉軸上固定一根連桿，受重力下垂，像一個單擺。操作步驟：
+Isaac Sim 裡有好幾台一模一樣的馬達，每台轉軸上固定一根連桿，受重力下垂，像一個單擺。操作步驟：
 
-1. **設計輸入訊號**：決定要送什麼樣的電壓給馬達
-2. **收資料**：透過 ROS 2 把電壓送進 Isaac，記錄連桿的角度 θ 與角速度 ω
-3. **訓練動態模型**：用資料訓練一個狀態空間模型 `x[k+1] = A x[k] + B u[k]`、`y = C x + D u`
-4. **比對答案**：把模型學到的 A、B、C、D，跟用物理公式推導出來的正確答案比較
+1. **改兩個檔案並確認**：在 `experiment.py`、`my_signals.py` 決定實驗名稱、幾台馬達、每台送什麼電壓訊號幾回合，用 `preview.py` 檢查
+2. **畫 Isaac 場景**：照台數產生場景，在 Isaac 打開並按 Play
+3. **收資料**：透過 ROS 2 把電壓送進 Isaac，所有馬達同時記錄連桿的角度 θ 與角速度 ω
+4. **訓練**：用這個實驗所有馬達的資料，訓練一個狀態空間模型 `x[k+1] = A x[k] + B u[k]`、`y = C x + D u`
+5. **驗證**：把學到的 A、B、C、D 跟物理公式推導的正確答案比較，再在測試資料上做預測 (inference)
 
 ```
- my_signals.py ──► ros2 run motor_rod data_collector ◄──ROS 2──► Isaac Sim (motor_rod.usd)
- (設計的訊號)               │ 送電壓、收角度
+ 1 改檔案並確認                     2 畫 Isaac 場景
+ experiment.py ─┬─► preview.py      build_scene.py ──► isaac_usd/motor_rod.usd ──► Isaac GUI 打開, Play
+ my_signals.py ─┘                                                                     ▲
+                                                                                      │ ROS 2
+ 3 收資料        python3 collect.py train / test ◄────────────────────────────────────┘
+                           │  /motor<n>/joint_command, /motor<n>/joint_states (每台自己的 topic)
                            ▼
-                results/<實驗名稱>/data/*.csv
+                 results/<實驗名稱>/motor1/train.csv, test.csv, motor2/...
+                           ▼  (讀這個實驗底下所有馬達的資料)
+ 4 訓練          train.py                    訓練一個模型
                            ▼
-          train.py ──► extract_abcd.py ──► validate.py
-          訓練模型      比對 ABCD 與答案     在測試資料上驗證
+ 5 驗證          answer_key.py ──► extract_abcd.py ──► validate.py
+                 正確答案          比對 ABCD           在所有測試資料上預測
 ```
 
-**只需要改一個檔案：[my_signals.py](my_signals.py)。** 其他設定 (機構尺寸、馬達參數、模型) 使用預設值即可。
+**只需要改兩個檔案：**
+
+| 檔案 | 改什麼 |
+|---|---|
+| [experiment.py](experiment.py) | 實驗名稱、幾台馬達、每台的訓練/測試訊號與回合數、振幅 |
+| [my_signals.py](my_signals.py) | 自己設計新的訊號、改內建訊號的參數 (不需要時可以不動) |
+
+其他設定 (機構尺寸、馬達參數、模型) 使用預設值即可。
 
 ---
 
@@ -25,7 +39,7 @@ Isaac Sim 裡有一顆馬達，轉軸上固定一根連桿，受重力下垂，�
 
 1. [環境](#1-環境)
 2. [執行步驟](#2-執行步驟)
-3. [設計輸入訊號 (my_signals.py)](#3-設計輸入訊號-my_signalspy)
+3. [設計實驗 (experiment.py 與 my_signals.py)](#3-設計實驗-experimentpy-與-my_signalspy)
 4. [正確答案怎麼來的](#4-正確答案怎麼來的)
 5. [怎麼看結果](#5-怎麼看結果)
 6. [可以做的實驗](#6-可以做的實驗)
@@ -62,141 +76,236 @@ Isaac Sim 裡有一顆馬達，轉軸上固定一根連桿，受重力下垂，�
 
 所有指令都在專案資料夾 `motor_rod_sysid/` 執行。
 
-### 步驟 1：開 Isaac，按 Play
+### 步驟 1：改兩個檔案並確認
 
-- **glows.ai**：在 VNC 桌面打開 terminal，執行 `cd ~/isaacsim && ./isaac-sim.selector.sh`，選擇 rosbridge & humble
-- **自己電腦**：`~/isaac-sim/isaac-sim.sh`
+改 [experiment.py](experiment.py) (需要自訂訊號時再改 [my_signals.py](my_signals.py))，說明見[第 3 節](#3-設計實驗-experimentpy-與-my_signalspy)。然後預覽：
 
-開好後 File → Open → `isaac_usd/motor_rod.usd`，按左邊的 **Play ▶**。連桿應該靜止下垂。
+```bash
+cd ~/motor_rod_sysid
+python3 preview.py
+```
 
-> GUI 是用來**看**場景的。真正收資料 (步驟 4) 要改用無頭模式，不然會很慢。
+會檢查兩個檔案有沒有寫錯 (有錯會一次列出全部的錯誤和位置)，並畫出每台訊號的波形與頻譜，
+圖在 `results/<實驗名稱>/plots/signals_preview_motor<n>.png`。這一步在容器或主機上跑都可以，不用開 Isaac。
 
-### 步驟 2：進入 ROS 2 容器
+### 步驟 2：畫 Isaac 場景
+
+收資料時開著 Isaac 的畫面，可以看到每台馬達的連桿跟著電壓擺動。
+
+**(a) 照 `NUM_MOTORS` 產生場景檔**：在主機的終端機 (**不是**容器裡)
+
+```bash
+isaac_scripts/isaac_python.sh isaac_scripts/build_scene.py
+```
+
+```
+[build_scene] 已寫入 .../motor_rod_sysid/isaac_usd/motor_rod.usd
+[build_scene] 2 台馬達, ... topic /motor1 ~ /motor2
+```
+
+**(b) 開 Isaac Sim**：
+- glows.ai：在 VNC 桌面開 terminal，`cd ~/isaacsim && ./isaac-sim.selector.sh`，選 rosbridge & humble
+- 自己電腦：`cd ~/isaac-sim && ./isaac-sim.selector.sh`，一樣選 rosbridge & humble
+
+**(c) 打開場景並按 Play**：File → Open → `~/motor_rod_sysid/isaac_usd/motor_rod.usd`，按左邊工具列的 **Play** (▶)。
+畫面會從斜前方看到所有馬達。Isaac 開著不要關，接著收資料。
+
+> **改了 `NUM_MOTORS` 之後一定要重新產生場景**，否則 Isaac 裡的馬達台數不對
+> (`collect.py` 會一直顯示 `還沒收到 /motor3/joint_states`)：
+> 1. Isaac 按 **Stop** (■)
+> 2. 重跑 (a) 的 `build_scene.py` (Isaac 不用關)
+> 3. Isaac 裡 File → Open 再開一次 `motor_rod.usd` (問要不要存目前的場景時選 **Don't Save**)，再按 Play
+>
+> 只改訊號、振幅或實驗名稱，不用重新產生場景。
+
+- **Isaac 只能開一個**。兩個 Isaac 同時跑 (例如 GUI 加上無頭模式) 會發出兩份 `/motor<n>/joint_states`，資料會亂。
+- **不要在 GUI 裡存檔** (Ctrl+S)。場景一律由 `build_scene.py` 產生，才會跟 `config.py`、`experiment.py` 一致。
+
+> **不需要看畫面、想收快一點**：可以改用無頭模式。先關掉 GUI 的 Isaac，然後執行
+> `isaac_scripts/isaac_python.sh isaac_scripts/run_headless.py`。它會照 `NUM_MOTORS` 直接蓋場景、自動按 Play，
+> 固定 1 倍即時，不需要 `build_scene.py`。看到 `[run_headless] Play.` 就可以收資料；改了 `NUM_MOTORS` 就 Ctrl+C 後重跑。
+
+### 步驟 3：收資料
+
+**(a) 進入 ROS 2 容器，確認看得到每台馬達** (另開一個終端機)
 
 ```bash
 cd ~/motor_rod_sysid          # 自己電腦: 換成放專案的位置
 ./run_docker.sh               # 進入容器 (第一次會自動 build, 約 5-10 分鐘)
 ```
 
-以下都在容器裡 (提示字元是 `(motor-rod)`)。**第一次**要先建置 ROS package：
+以下都在容器裡 (提示字元是 `(motor-rod)`)。確認每台的 topic 都在、有在發：
 
 ```bash
-colcon build --symlink-install && source install/setup.bash
+ros2 topic list | grep motor          # /motor1/joint_states、/motor1/joint_command、/motor2/... 每台一組
+ros2 topic hz /motor1/joint_states    # 每秒幾步 (Ctrl+C 結束)
 ```
 
-確認看得到 Isaac ROS2 topic：
-
-```bash
-ros2 topic echo /joint_states --once   # 會印出 name: motor、position、velocity
-```
-
-可透過 ROS2 指令控制馬達：
-
-```bash
-ros2 topic pub --rate 30 /joint_command sensor_msgs/msg/JointState "{name: [motor], effort: [0.2]}"
-```
+`average rate` 就是 Isaac 每秒走幾個物理步。1 倍即時是 60；GUI 要繪圖，通常比較少 (看電腦，glows.ai 上大約 8)，
+有數字就表示連上了，只是收資料會比較久。沒有任何輸出時看[常見問題](#7-常見問題)。
 
 > 想再開一個終端機進同一個容器：`./run_docker.sh shell`
 
-### 步驟 3：設計並預覽輸入訊號
-
-改 [my_signals.py](my_signals.py) (說明見[第 3 節](#3-設計輸入訊號-my_signalspy))，然後預覽：
+**(b) 所有馬達同時收資料** (在容器裡)
 
 ```bash
-python3 my_signals.py
+python3 collect.py train      # 訓練集 -> results/<實驗名稱>/motor<n>/train.csv
+python3 collect.py test       # 測試集 -> results/<實驗名稱>/motor<n>/test.csv
 ```
 
-會檢查設定有沒有錯，並畫出每種訊號的波形與頻譜。
-
-### 步驟 4：收資料
-
-**收資料要用無頭模式 (不開 Isaac 畫面)。** Isaac 每一個 frame 才前進 1/60 秒，GUI 每個 frame 都要繪圖、
-再經過 VNC 傳到你的螢幕，在 glows.ai 上只剩每秒 7~8 個 frame，4 回合就要跑 8 分鐘。
-無頭模式不繪圖，固定跟牆上時鐘一樣快 (1 倍即時)。
-
-1. 把 GUI 的 Isaac **關掉** (兩個 Isaac 同時開，會收到兩份 `/joint_states`)
-2. 在主機的終端機 (**不是**容器裡) 開無頭 Isaac，看到 `[run_headless] Play.` 就好，這個終端機不要關：
-   ```bash
-   cd ~/motor_rod_sysid
-   isaac_scripts/isaac_python.sh isaac_scripts/run_headless.py
-   ```
-3. 在容器裡確認速度，`average rate` 要接近 **60** (按 Ctrl+C 結束)：
-   ```bash
-   ros2 topic hz /joint_states
-   ```
-4. 收資料：
-
-```bash
-ros2 run motor_rod data_collector train     # 訓練集, 預設 40 回合約 15 分鐘
-ros2 run motor_rod data_collector test      # 測試集, 預設 5 回合約 1.5 分鐘
-```
-
-每回合 = 10 秒激勵 + 5 秒歸零，回合之間會等連桿靜止。收完會印出：
+每回合 = 10 秒激勵 + 5 秒歸零，回合之間會等連桿靜止。Isaac 1 倍即時時 20 回合約 6 分鐘；
+**GUI 比較慢時，開始幾秒後會印出實際的速度和預計時間**，例如：
 
 ```
+Isaac 的速度約 0.13 倍即時 (每秒 8 步, 即時是 60 步), 預計約 47 分鐘
+```
+
+太久的話可以減少回合數 (先試 5 回合)，或改用無頭模式 (見步驟 2 最後)。資料一步一步記，Isaac 快或慢資料都一樣。
+
+每台各自等靜止、各自計步，訊息前面會標是哪一台：
+
+```
+[motor1] 回合 1/20 (PRBS), 最大擺角 0.253 rad, 已存檔
+[motor2] 回合 1/20 (CHIRP), 最大擺角 0.190 rad, 已存檔
+...
+[motor2] 收完: 18000 列 -> .../results/lab1/motor2/train.csv
   漏掉的步數: 0
-  最大擺角: 0.266 rad
+  最大擺角: 0.190 rad
   命令延遲: 1 步, 跟 config 一致 (input_u 已對齊)
 ```
 
-**漏掉的步數要是 0、命令延遲要是 1 步**，資料才可以用；否則重收 (見[常見問題](#7-常見問題))。
+- **每台都要「漏掉的步數 0、命令延遲 1 步」**，資料才可以用；否則重收 (見[常見問題](#7-常見問題))
+- 回合數不同時，先收完的那台先印檢查結果，其他台繼續收；花的時間看回合最多的那台
+- **可以提早結束**：每收完一回合就會存檔，按 **Ctrl+C**，每台已收完的回合都在檔案裡 (收到一半的那回合不存)
+- 同一個實驗名稱重收時，收完第一回合就會蓋掉那台的舊資料 (開始前會提醒哪些檔案會被蓋掉)
+- `experiment.py` 會複製一份到 `results/<實驗名稱>/experiment.py`，之後改設定也查得到這次用了什麼
 
 可以再畫圖檢查 (選用)：
 
 ```bash
-python3 plot_data.py      # 波形與頻譜, 圖在 results/<實驗名稱>/plots/
+python3 plot_data.py          # 每台的波形與頻譜, 圖在 results/<實驗名稱>/plots/motor<n>_*.png
+python3 plot_data.py motor2   # 只看某一台
 ```
 
-### 步驟 5：先自己推導答案，再對答案
+### 步驟 4：訓練
 
-照[第 4 節](#4-正確答案怎麼來的)推出 A、B、C、D，然後：
+```bash
+python3 train.py
+```
+
+讀 `results/<實驗名稱>/` 底下**所有** `motor*/train.csv`，合在一起訓練**一個**模型。
+開頭會列出用了哪幾台、各幾回合；40 回合約 40 秒 (CPU)。最後印出驗證集 R² (應該 > 99.9%)。
+
+> 「所有」是指資料夾裡有的全部，不只 `experiment.py` 現在寫的台數：同一個實驗名稱以前收過 motor3，
+> 這次改成 2 台，motor3 的舊資料一樣會被用到 (`preview.py`、`collect.py` 會提醒)。不要的話把那個資料夾刪掉，
+> 或換一個實驗名稱。
+
+### 步驟 5：驗證
+
+**(a) 對答案**：先照[第 4 節](#4-正確答案怎麼來的)自己推出 A、B、C、D，再看正確答案
 
 ```bash
 python3 answer_key.py
 ```
 
-### 步驟 6：訓練
-
-```bash
-python3 train.py          # CPU 約 40 秒, 最後的驗證集 R² 應該 > 99.9%
-```
-
-### 步驟 7：比對 ABCD
+**(b) 比對 ABCD**
 
 ```bash
 python3 extract_abcd.py
 ```
 
-印出「答案 vs 學到的」A、B、C、D 對照表與每個元素的誤差。怎麼看見[第 5 節](#5-怎麼看結果)。
+印一張「答案 vs 學到的」A、B、C、D 對照表，並畫 Bode 圖。A、C 誤差 < 1% 就是辨識成功，怎麼看見[第 5 節](#5-怎麼看結果)。
 
-### 步驟 8：在測試資料上驗證
+**(c) 在測試資料上預測 (inference)**
 
 ```bash
 python3 validate.py
 ```
 
-用測試集的輸入電壓，分別讓「答案的 ABCD」和「學到的 ABCD」預測角度，跟 Isaac 量到的比 R²，並畫圖。
+用所有馬達的 `test.csv`，從靜止開始只餵輸入電壓，一路預測角度與角速度，跟 Isaac 量到的比 R²。
+印兩張表 (全部測試資料、每台各自) 並畫圖，越接近「答案 ABCD」那一列越好。
 
-所有輸出 (資料、模型、圖) 都在 `results/<實驗名稱>/`。
+### 做下一個實驗
+
+改 `experiment.py` (**記得換 `EXPERIMENT` 名稱**)，`python3 preview.py` 確認後：
+
+- **`NUM_MOTORS` 有改**：從步驟 2 重來 (Isaac 按 Stop → 重跑 `build_scene.py` → 重新開啟 USD → Play)
+- **只改訊號、回合數、振幅**：Isaac 不用動，直接從步驟 3 (b) 收資料開始
+
+結束時：Isaac 按 Stop 後關掉，容器輸入 `exit`。
+
+### 輸出
+
+所有輸出 (資料、模型、圖) 都在 `results/<實驗名稱>/`：
+
+```
+results/lab1/
+├── experiment.py           收資料時用的設定 (副本)
+├── answer_key.npz          正確答案
+├── motor1/                 第 1 台: train.csv, test.csv
+├── motor2/                 第 2 台: train.csv, test.csv
+├── models/                 模型 (nssm_*.pth)、縮放係數、訓練曲線 loss_*.png
+├── plots/                  訊號預覽、資料檢查、bode_*.png、validate_*.png
+└── abcd_linear_dim2.npz    學到的 ABCD
+```
+
+圖都存成 PNG，可以用 VS Code 點開。
 
 ---
 
-## 3. 設計輸入訊號 (my_signals.py)
+## 3. 設計實驗 (experiment.py 與 my_signals.py)
+
+### experiment.py：這次實驗要做什麼
 
 ```python
-EXPERIMENT = "lab1_linear"     # 實驗名稱; 結果放在 results/<EXPERIMENT>/。每換一組訊號就換名字, 才不會蓋掉之前的
-AMPLITUDE = 0.3                # 電壓振幅 (V)
+EXPERIMENT = "lab1"   # 實驗名稱 = 結果的資料夾 results/lab1/
+NUM_MOTORS = 2        # 一次跑幾台馬達 (1 ~ 8), 要跟 MOTORS 的台數一樣
+AMPLITUDE = 0.3       # 電壓振幅 (V)
 
-TRAIN = [("PRBS", 16), ("CHIRP", 8), ("MULTISINE", 8), ("RAMPS", 8)]   # (訊號, 回合數)
-TEST  = [("MULTISINE", 5)]
-
-BUILTIN = {"PRBS": (6, 60), "CHIRP": (0.1, 3.0), ...}                  # 內建訊號的參數
-CUSTOM  = {"SINE": sine, "STEPS": steps, "SQUARE_1HZ": square_1hz}     # 自訂訊號
+MOTORS = {
+    "motor1": {"train": {"PRBS": 20}, "test": {"MULTISINE": 2}},
+    "motor2": {"train": {"CHIRP": 20}, "test": {"MULTISINE": 2}},
+}
 ```
 
-**內建訊號**
+| 變數 | 意思 |
+|---|---|
+| `EXPERIMENT` | 實驗名稱，結果放在 `results/<EXPERIMENT>/`。**每換一組設定就換名字**，才不會跟之前的資料混在一起 |
+| `NUM_MOTORS` | 一次跑幾台馬達 (1 ~ 8)，Isaac 場景就蓋幾台。**改了要重新產生場景** (`build_scene.py`，見[步驟 2](#步驟-2畫-isaac-場景)) |
+| `AMPLITUDE` | (可省略，預設 0.3) 電壓振幅 (V)，所有馬達共用 |
+| `MOTORS` | 每台馬達一組設定，名稱是 `"motor1"`、`"motor2"`、…，**台數要跟 `NUM_MOTORS` 一樣** |
 
-| 名稱 | 波形 | 參數 |
+每台馬達 (`MOTORS` 裡的一項)：
+
+| 欄位 | 意思 |
+|---|---|
+| `"train"` | 訓練集：`{"訊號名稱": 回合數, ...}`，可以混用好幾種，例如 `{"PRBS": 10, "RAMPS": 10}` |
+| `"test"` | 測試集：拿來驗證模型，用訓練時沒用過的訊號最能看出模型是不是真的學會了 |
+| `"amplitude"` | (可省略) 這台自己的振幅 (V)，例如 `"motor2": {..., "amplitude": 0.2}`；沒寫就用 `AMPLITUDE` |
+
+- **每台的波形都不一樣**，就算設定一樣。例如 4 台都寫 `{"PRBS": 10}`，等於同時收 40 個不同的 PRBS 回合
+- **訓練時用這個實驗所有馬達的資料訓練一個模型**，驗證時用所有馬達的測試集
+- 同一台 (例如 motor1) 的設定一樣時，**不同實驗的波形完全一樣**，可以拿來公平比較
+- 這是一般的 Python 檔，可以寫 `#` 註解，也可以先定義變數再用 (例如 `N = 10`，再寫 `{"PRBS": N}`)
+
+寫錯時 `python3 preview.py` (還有其他每支程式) 會一次列出所有錯誤，語法錯誤會指出第幾行：
+
+```
+experiment.py 有 2 個錯誤, 改好再執行:
+  - NUM_MOTORS 是 3, 但 MOTORS 裡沒有 motor3 (MOTORS 只寫了 2 台: 補上設定, 或把 NUM_MOTORS 改小)
+  - MOTORS["motor2"]["train"] 的 'prbs' 不是內建訊號, 也不在 my_signals.py 的 CUSTOM 裡 (是不是 PRBS? 大小寫要一樣)。...
+```
+
+```
+experiment.py 第 5 行有語法錯誤: invalid syntax. Perhaps you forgot a comma?
+    5 |     "motor1": {"train": {"PRBS": 20}, "test": {"MULTISINE": 2}}
+      |               ^
+  提示: 少了逗號
+```
+
+### 內建訊號
+
+| 名稱 | 波形 | 參數 (在 my_signals.py 的 `BUILTIN` 改，所有馬達共用) |
 |---|---|---|
 | `PRBS` | 隨機正負方波 | 每個準位維持 (最少, 最多) 步，1 步 = 1/60 s |
 | `CHIRP` | 掃頻正弦 | (起始, 結束) Hz |
@@ -204,27 +313,59 @@ CUSTOM  = {"SINE": sine, "STEPS": steps, "SQUARE_1HZ": square_1hz}     # 自訂�
 | `RAMPS` | 斜坡 + 保持 | 每段的頻率範圍 (Hz) |
 | `NOISE` | 白雜訊 | 無 |
 
-**自訂訊號**：寫一個函式，加進 `CUSTOM`，就能在 `TRAIN` / `TEST` 裡用它的名字。
+### my_signals.py：自訂訊號
+
+寫一個函式，加進 `CUSTOM`，就能在 `experiment.py` 任何一台的 `"train"` / `"test"` 裡用它的名字。
 
 ```python
 def my_wave(t, rng):              # t: 時間陣列 (0 ~ 10 s), rng: 亂數產生器
     f = rng.uniform(0.5, 1.5)     # 每回合隨機一個頻率
     return np.sin(2 * np.pi * f * t)   # 回傳跟 t 一樣長、值在 -1 ~ 1 的陣列
 
-CUSTOM = {..., "MY_WAVE": my_wave}
-TRAIN = [("MY_WAVE", 20), ("PRBS", 20)]
+CUSTOM = {..., "MY_WAVE": my_wave}          # 名字自己取 (不能跟內建訊號同名)
 ```
 
-回傳值會乘上 `AMPLITUDE` 變成電壓，開頭 0.2 秒會自動淡入。檔案裡有三個範例可以參考。
+```python
+# experiment.py
+"motor1": {"train": {"MY_WAVE": 20}, "test": {"MULTISINE": 2}},
+```
 
-**設計時要注意**
+回傳值會乘上振幅變成電壓，開頭 0.2 秒會自動淡入。檔案裡有三個範例 (`SINE`、`STEPS`、`SQUARE_1HZ`) 可以參考。
+
+內建訊號的參數 (`BUILTIN`) 是所有馬達共用的。想讓每台用**同一種訊號、不同參數**，
+寫一個「產生訊號函式的函式」，在 `CUSTOM` 裡做出好幾個版本：
+
+```python
+def make_sine(freq):
+    def f(t, rng):
+        return np.sin(2 * np.pi * freq * t)
+    return f
+
+CUSTOM = {
+    ...
+    "SINE_0.5HZ": make_sine(0.5),
+    "SINE_1HZ":   make_sine(1.0),
+    "SINE_2HZ":   make_sine(2.0),
+}
+```
+
+```python
+# experiment.py
+NUM_MOTORS = 3
+MOTORS = {
+    "motor1": {"train": {"SINE_0.5HZ": 10}, "test": {"MULTISINE": 2}},
+    "motor2": {"train": {"SINE_1HZ": 10},   "test": {"MULTISINE": 2}},
+    "motor3": {"train": {"SINE_2HZ": 10},   "test": {"MULTISINE": 2}},
+}
+```
+
+### 設計時要注意
 
 - **振幅**：0.3 V 時最大擺角約 0.27 rad。振幅越大，擺角越大，`sin θ ≈ θ` 越不成立，
   答案 (線性模型) 就越不準；0.6 V 以上差異就很明顯。
 - **頻率**：這個系統的共振頻率約 **0.95 Hz** (是什麼、為什麼重要，見[第 4 節](#共振頻率-095-hz-是什麼))。
-  訊號要在這附近有能量，模型才學得到共振 (極點)。`python3 my_signals.py` 會印出每種訊號、
+  訊號要在這附近有能量，模型才學得到共振 (極點)。`python3 preview.py` 會印出每台每種訊號、
   以及整個訓練集「共振頻率附近的能量比例」，太少時會提醒。
-- **測試集**：用訓練時沒用過的訊號，最能看出模型是不是真的學會了。
 
 ---
 
@@ -256,22 +397,36 @@ J θ'' = τ_motor − m_rod g d sin θ                    (d = L/2, 連桿質心
  dt
 ```
 
-J 是轉子加連桿對轉軸的轉動慣量 (連桿用平行軸定理)。電腦每 dt = 1/60 秒送一次電壓並保持不變
-(零階保持，ZOH)，所以離散模型是
+J 是轉子加連桿對轉軸的轉動慣量 (連桿用平行軸定理)。
+
+**離散化**：每一列資料就是 Isaac 的物理引擎 (PhysX) 走一步，h = dt = 1/60 秒，電壓在這一步內不變。
+所以答案就是 PhysX 這一步實際做的計算。PhysX 的 TGS 求解器把一步分成兩段 (N = 32，PhysX 預設)：
 
 ```
-A = e^{A_c dt},   B = ∫₀^dt e^{A_c s} ds · B_c,   C 不變,   D = 0
+1. 重力和馬達力矩一次加到角速度上：  ω' = ω + h (−k θ + b V) / J
+2. 阻尼分 N 小段隱式求解，每段 h/N：  ωᵢ = r ωᵢ₋₁,   θᵢ = θᵢ₋₁ + (h/N) ωᵢ,   r = 1 / (1 + h c / (N J))
 ```
 
-可以用 `scipy.linalg.expm`，或 `control.ss(A_c, B_c, C, D).sample(dt)` 計算。`python3 answer_key.py` 的結果：
+整理成矩陣 (s = r (1 − rᴺ) / (N (1 − r))，是 N 段平均下來的角速度比例)：
+
+```
+A = [[1 − h s · h k/J,   h s],      B = [[h s · h b/J],      C 不變,  D = 0
+     [   − rᴺ h k/J,     rᴺ ]]           [  rᴺ h b/J ]]
+```
+
+`python3 answer_key.py` 的結果：
 
 ```
 J = 0.011048 kg·m²   k = 0.3924 N·m/rad   c = 0.031667 N·m·s/rad   b = 0.13333 N·m/V
 自然頻率 5.96 rad/s (0.948 Hz), 阻尼比 0.240
 
-A = [[ 0.995149  0.016248]      B = [[0.001648]      C = I,  D = 0
-     [-0.577078  0.948579]]          [0.196085]]
+A = [[ 0.990373  0.016263]      B = [[0.003271]      C = I,  D = 0
+     [-0.564352  0.953387]]          [0.191761]]
 ```
+
+> 對照：理想的零階保持 (ZOH) 離散化 A = e^{A_c dt}、B = ∫₀^dt e^{A_c s} ds · B_c 跟上面很接近，
+> 但 B 的第一個元素只有一半左右 (0.0016)，因為 PhysX 用「這一步結束時」的角速度去積角度。
+> `answer_key.py` 會把兩者並列。
 
 完整推導也寫在 [plant.py](src/motor_rod/motor_rod/plant.py) 的開頭。
 
@@ -318,30 +473,58 @@ A 矩陣的特徵值 (極點) 就是由 ωn 和 ζ 決定的：
 
 ## 5. 怎麼看結果
 
-### extract_abcd.py 的對照表
+### extract_abcd.py：答案 vs 學到的
+
+下面是 4 台馬達、每台 5 回合 (PRBS、CHIRP、SINE + MULTISINE、PRBS，共 20 回合) 跑出來的，只是示意：
 
 ```
 A   答案                      學到的                    誤差 (%)
-    [  0.995149   0.016248]   [  0.994909   0.016224]   [  0.02   0.15]
-    [ -0.577078   0.948579]   [ -0.574130   0.948862]   [  0.51   0.03]
-B   ...
-自然頻率  答案 5.9596 rad/s   學到的 5.9438 rad/s
-最大誤差: A 0.51%, B 6.39%, C 0.15%
+    [  0.990373   0.016263]   [  0.990374   0.016241]   [  0.00   0.14]
+    [ -0.564352   0.953387]   [ -0.561714   0.953422]   [  0.47   0.00]
+
+B   答案           學到的         誤差 (%)
+    [  0.003271]   [  0.003309]   [  1.16]
+    [  0.191761]   [  0.191837]   [  0.04]
+...
+自然頻率  答案 5.9598 rad/s   學到的 5.9425 rad/s
+阻尼比    答案 0.2403         學到的 0.2411
+
+最大誤差: A 0.47%, B 1.16%, C 0.13%
 ```
 
-預設設定下的正常結果：
+判斷標準：
 
-| 項目 | 誤差 |
+| 項目 | 辨識成功 |
 |---|---|
 | A、C 的每個元素 | < 1% |
 | B 的第二個元素 | < 1% |
-| **B 的第一個元素** | **約 5–7%** (正常，見下方) |
+| **B 的第一個元素** | 通常比其他元素大一些 (見下方) |
 | 自然頻率、阻尼比 | < 0.5% |
-| validate.py 的 R² | > 99.9% |
 
-**為什麼 B 的第一個元素差比較多？** 它很小 (0.0016)，代表「電壓在一步之內對角度的影響」。
-Isaac 的物理引擎 (PhysX) 計算方式跟理想的零階保持有一點不同，這個小數字對它特別敏感。
-其他元素在 1% 以內，就代表辨識成功。
+**為什麼 B 的第一個元素差比較多？** 它很小 (約 0.003)，代表「電壓在一步之內對角度的影響」，
+在資料裡的訊號最弱，對雜訊最敏感。其他元素在 1% 以內，就代表辨識成功。
+
+### validate.py：在所有測試資料上預測
+
+同一次的結果 (每台的測試訊號都不一樣)：
+
+```
+全部測試資料 (4 回合)
+模型          R2 pos_motor    RMSE pos_motor    R2 vel_motor    RMSE vel_motor
+學到的 ABCD   99.997%         2.750e-04         99.997%         1.423e-03
+答案 ABCD     99.997%         2.923e-04         99.997%         1.500e-03
+
+每台馬達的測試集 (R2 = 各輸出的平均)
+馬達      回合    訊號                    R2 學到的 ABCD  R2 答案 ABCD
+motor1    1       MULTISINE               99.995%         100.000%
+motor2    1       MULTISINE               99.995%         100.000%
+motor3    1       PRBS                    99.997%         99.997%
+motor4    1       CHIRP                   99.999%         99.995%
+```
+
+模型從靜止開始、只看輸入電壓，一路預測整個回合，**越接近「答案 ABCD」越好**。
+答案也到不了 100%：它是 `sin θ ≈ θ` 線性化的模型，振幅越大差越多。
+第二張表看模型在每台 (每種測試訊號) 上準不準。`plots/validate_*_motor<n>_ep0.png` 畫出量到的、答案的、學到的三條曲線。
 
 ### 為什麼要「轉座標」才能比
 
@@ -362,16 +545,20 @@ A' = T⁻¹ A T,   B' = T⁻¹ B,   C' = C T,   D' = D
 
 ## 6. 可以做的實驗
 
-只要改 `my_signals.py` (記得每次換 `EXPERIMENT` 名稱)：
+每個實驗訓練一個模型，所以**要比較不同設定，就做好幾個實驗** (每次改 `experiment.py` 的 `EXPERIMENT`)，
+再比 `extract_abcd.py` 的誤差和 `validate.py` 的 R²。多台馬達同時收，可以把一個實驗的資料量一次收齊。
 
-| 實驗 | 怎麼改 | 觀察什麼 |
+| 實驗 | experiment.py 怎麼設 | 觀察什麼 |
 |---|---|---|
-| **激勵不足** | `TRAIN = [("RAMPS", 40)]` 或 `[("STEPS", 40)]` | 共振附近沒能量時，自然頻率、阻尼比學得準不準？ |
-| **單一頻率** | `TRAIN = [("SQUARE_1HZ", 40)]` | 只在一個頻率有資訊，Bode 圖在其他頻率還準嗎？ |
-| **振幅與線性** | `AMPLITUDE = 0.1 / 0.3 / 0.6 / 1.0` | 振幅越大，學到的 ABCD 跟答案差多少？為什麼？ |
-| **資料量** | 把 `TRAIN` 的回合數減半、再減半 | 需要多少資料才夠？ |
-| **測試訊號** | `TEST` 換成自己設計、訓練沒用過的訊號 | 模型能不能預測沒看過的輸入？ |
-| **自己設計** | 寫一個自訂訊號，只用它訓練 | 跟預設組合比，誤差是變大還變小？ |
+| **訊號比較** | 實驗 A 全部用 `PRBS`、實驗 B 全部用 `CHIRP`、C 用 `MULTISINE`、D 用 `RAMPS`，`test` 都一樣 | 哪種訊號學得最準？ |
+| **激勵不足** | 實驗只用 `RAMPS` 或 `STEPS` | 共振附近沒能量時，自然頻率、阻尼比學得準不準？ |
+| **單一頻率** | 實驗只用 `SQUARE_1HZ` | 只在一個頻率有資訊，Bode 圖在其他頻率還準嗎？ |
+| **振幅與線性** | 幾個實驗，`AMPLITUDE` 分別 0.1、0.3、0.6、1.0 | 振幅越大，學到的 ABCD 跟答案差多少？為什麼？ |
+| **資料量** | 幾個實驗，總回合數 5、10、20、40 | 需要多少資料才夠？ |
+| **混合訊號** | 一台 `RAMPS`、一台 `SQUARE_1HZ` (各自都激勵不足) | 兩種不夠好的資料合在一起，會不會變好？ |
+| **平行收資料** | 4 台都寫 `{"PRBS": 10}` | 等於 40 回合的 PRBS，只花 10 回合的時間 |
+| **測試訊號** | 每台的 `test` 用不同訊號 | `validate.py` 的每台表格：模型在哪種訊號上預測得比較差？ |
+| **自己設計** | 寫一個自訂訊號 | 跟內建訊號比，誤差是變大還變小？ |
 
 ---
 
@@ -379,16 +566,22 @@ A' = T⁻¹ A T,   B' = T⁻¹ B,   C' = C T,   D' = D
 
 | 狀況 | 解法 |
 |---|---|
-| `ros2 topic echo /joint_states` 沒有反應 | Isaac 有沒有在跑？(GUI 要按 Play；無頭模式要看到 `[run_headless] Play.`) 兩邊的 `ROS_DOMAIN_ID` 一樣嗎？ |
+| `experiment.py 第 N 行有語法錯誤` | 照提示改：少了逗號、括號沒配對、縮排不對 (錯誤有時在上一行) |
+| `experiment.py 有 N 個錯誤` | 照每一條改 (台數跟 `MOTORS` 對不上、訊號名稱打錯、回合數不是正整數 …)，再跑 `python3 preview.py` |
+| `my_signals.py 執行時出錯` / `訊號設定有錯` | 自訂訊號的函式有錯、回傳值超過 ±1、長度跟 `t` 不一樣等，照訊息改 |
+| 每一台都 `還沒收到` / `ros2 topic hz` 沒有反應 | Isaac 有打開 `motor_rod.usd` 並按 Play 嗎？開 Isaac 時有選 rosbridge 嗎？兩邊的 `ROS_DOMAIN_ID` 一樣嗎？ |
+| 只有某幾台 `還沒收到` (例如 `/motor3/joint_states`) | 改過 `NUM_MOTORS`，但沒重新產生場景：照[步驟 2](#步驟-2畫-isaac-場景) 的框框重跑 `build_scene.py`、重新開啟 USD |
+| 重新開啟 USD 後馬達台數還是舊的 | 關掉 Isaac 重開，再 File → Open |
 | 出現 `sequence size exceeds remaining buffer` | 無害，不用理它 |
 | 收資料時 `漏掉的步數` 不是 0，或延遲不是 1 步 | 電腦太忙或 Isaac 卡住。關掉其他程式，重收這一份資料 |
-| `擺角 ... 超過 1.2 rad, 剩下的激勵改送 0 V` | 振幅太大，把 `AMPLITUDE` 調小 |
-| `my_signals.py 設定有錯: ...` | 照訊息修改 `my_signals.py` (名稱打錯、值超過 ±1 等)，先用 `python3 my_signals.py` 檢查 |
-| `找不到 .../train.csv` | 還沒收資料，或 `EXPERIMENT` 名稱跟收資料時不一樣 |
-| `沒有靜止` 的錯誤 | 重開 Isaac：在無頭 Isaac 的終端機按 Ctrl+C，重跑 `run_headless.py`，再重跑收集器 |
-| 收資料很慢 (`ros2 topic hz /joint_states` 遠低於 60) | 用的是 GUI 的 Isaac。關掉它，改用無頭模式 (步驟 4) |
-| 改了 `config.py` 沒生效 | 第一次 build 沒加 `--symlink-install`；`rm -rf build install log` 後重新 `colcon build --symlink-install` |
-| 圖沒有跳出視窗 | 正常，圖都存成 PNG 在 `results/<實驗名稱>/plots/`，可用 VS Code 點開 |
+| `擺角 ... 超過 1.2 rad, 剩下的激勵改送 0 V` | 振幅太大，把那台的 `"amplitude"` (或全部的 `AMPLITUDE`) 調小 |
+| `底下沒有任何 motor*/train.csv` | 還沒收資料，或 `EXPERIMENT` 跟收資料時不一樣 |
+| 訓練時列出的馬達比 `NUM_MOTORS` 多 | 同一個實驗名稱以前收過更多台，舊資料還在資料夾裡。刪掉不要的 `motor<n>/`，或換實驗名稱 |
+| `時戳間隔是 ... config 的 dt 是 ...` | Isaac 開的場景跟 `config.py` 不一致：重跑 `build_scene.py`，在 Isaac 重新開啟 `motor_rod.usd` |
+| `沒有靜止` 的錯誤 | 在 Isaac 按 Stop 再按 Play (無頭模式：Ctrl+C 後重跑 `run_headless.py`)，再重跑收集器 |
+| 收資料很慢 (`ros2 topic hz /motor1/joint_states` 遠低於 60) | GUI 要繪圖，正常。減少回合數，或改用無頭模式 (步驟 2 最後) |
+| 兩個 Isaac 同時開 | 會收到兩份 `/motor<n>/joint_states`，資料會亂。只留一個 |
+| 圖沒有跳出視窗 | 正常，圖都存成 PNG 在 `results/<實驗名稱>/plots/` 和 `models/`，可用 VS Code 點開 |
 
 ---
 
@@ -396,17 +589,22 @@ A' = T⁻¹ A T,   B' = T⁻¹ B,   C' = C T,   D' = D
 
 ```
 motor_rod_sysid/
-├── my_signals.py           ★ 要改的: 輸入訊號 (python3 my_signals.py 預覽)
-├── answer_key.py           印出正確答案
+├── experiment.py           ★ 要改的: 實驗名稱、幾台馬達、每台的訊號與回合數
+├── my_signals.py           ★ 要改的: 自訂訊號、內建訊號的參數
+├── preview.py              檢查上面兩個檔案, 預覽每台的訊號
+├── collect.py              所有馬達同時收資料 (容器裡)
 ├── plot_data.py            畫圖檢查收到的資料
-├── train.py                訓練模型
+├── answer_key.py           印出正確答案
+├── train.py                用實驗裡所有馬達的資料訓練一個模型
 ├── extract_abcd.py         比對 ABCD
-├── validate.py             在測試資料上驗證
+├── validate.py             在所有測試資料上預測 (inference) 並比較
 ├── run_docker.sh           進入 ROS 2 容器
-├── results/<實驗名稱>/      資料、模型、圖 (執行後產生)
-├── isaac_usd/motor_rod.usd Isaac 場景
-├── src/motor_rod/          ROS 2 package: 收資料 node、模型、正確答案推導、設定 (config.py)
-├── isaac_scripts/          產生場景、isaac 無頭模式
+├── results/<實驗名稱>/      資料 (motor<n>/)、模型、圖 (執行後產生)
+├── isaac_scripts/          build_scene.py (照 NUM_MOTORS 寫出場景 USD)、scene.py (場景內容)、
+│                           run_headless.py (無頭模式)、isaac_python.sh
+├── isaac_usd/motor_rod.usd Isaac GUI 打開的場景 (build_scene.py 產生, 台數 = NUM_MOTORS)
+├── src/motor_rod/          共用程式: 讀user設定 (user_config.py)、預設參數 (config.py)、
+│                           正確答案推導、訊號、模型、多台馬達 (motors.py)
 └── docker/                 容器設定
 ```
 
@@ -416,7 +614,7 @@ motor_rod_sysid/
 ### config.py
 
 [src/motor_rod/motor_rod/config.py](src/motor_rod/motor_rod/config.py) 是預設的參數 (機構、馬達、時序、模型、訓練)，
-訊號相關設定從 `my_signals.py` 讀入。常用的：
+實驗名稱、台數與訊號從 `experiment.py`、`my_signals.py` 讀入。常用的：
 
 | 參數 | 說明 |
 |---|---|
@@ -424,27 +622,40 @@ motor_rod_sysid/
 | `state_dim`, `target_cols` | 模型階數、量測輸出 (改成 `("pos_motor",)` 只量角度) |
 | `detailed_report` | `True` 時 `extract_abcd.py` 印完整報告 |
 | `abort_angle` | 擺角超過就停止激勵 |
-| 機構、馬達、`physics_hz` | **改了要重新產生場景** (下一節)，否則 Isaac 和答案會對不上 |
+| 機構、馬達、`physics_hz`、`solver_position_iterations` | 改了之後重跑 `build_scene.py`，在 Isaac 重新開啟 USD (無頭模式：重開 `run_headless.py`) |
 
-### 重新產生 Isaac 場景
+### Isaac 場景
+
+場景內容在 [isaac_scripts/scene.py](isaac_scripts/scene.py)，參數都從 `config.py` 讀。`build_scene.py` 把它寫成
+USD 檔給 GUI 開 (台數 = `NUM_MOTORS`，並存好打開時的視角)；`run_headless.py` 每次啟動都直接在記憶體裡蓋，不需要 USD 檔。
 
 ```bash
-isaac_scripts/isaac_python.sh isaac_scripts/build_scene.py     # 依 config.py 寫出 isaac_usd/motor_rod.usd
+isaac_scripts/isaac_python.sh isaac_scripts/build_scene.py                # 台數 = NUM_MOTORS, 寫到 isaac_usd/motor_rod.usd
+isaac_scripts/isaac_python.sh isaac_scripts/build_scene.py --motors 4     # 指定台數
 ```
 
-質量、慣量由 `plant.mass_properties()` 算，跟答案用同一份公式。
+質量、慣量由 `plant.mass_properties()` 算，跟答案用同一份公式。各台 (`/World/Motor<n>`) 沿轉軸排成一排，沒有碰撞體，互不影響。
 
 ### 技術備註
 
-- **時序**：Isaac 每個 frame 固定前進 1/60 s，Action Graph 每 frame 收命令、發狀態一次 → dt = 1/60 s。
-  每個 frame 內 PhysX 走 20 個小步 (1200 Hz)。只走 1 步時 B[0] 會差 97%，步數越多越接近 ZOH 答案 (誤差約與步數成反比)。
-- **命令延遲 1 步**：命令要到下一個 frame 才生效，所以收集器存的 `input_u` = 上一步送出的 `cmd_u`，模型用 `input_u`。
+- **時序**：物理 60 Hz，Isaac 每個 frame 正好走一個物理步 (1/60 s)，GUI 和無頭模式都一樣；GUI 繪圖慢只是 frame 變少、
+  模擬變慢，每一步的資料不變。Action Graph 用 **OnPhysicsStep** 觸發
+  (graph 設成 on-demand)，每走一個物理步收命令、發狀態一次 → 一列資料 = 一個物理步，dt = 1/60 s。
+- **答案 = PhysX 一步的公式**：見第 4 節。場景寫死 TGS 求解器、articulation position iterations =
+  `config.solver_position_iterations` (32)，答案用同一個值。實測 A、B 跟公式差 < 0.1%。
+  iterations 設成 1 時 TGS 的位置更新不是單純的 θ + hω，公式會差約 6%，所以不要改小。
+  因為資料不是 ZOH 產生的，`extract_abcd.py` 反推物理常數用的是這個公式的反運算 (`plant.physx_step_inverse`)，
+  不是矩陣對數 (用矩陣對數 c/J 會偏差約 10%)。
+- **命令延遲 1 步**：命令要到下一個物理步才生效，所以收集器存的 `input_u` = 上一步送出的 `cmd_u`，模型用 `input_u`。
   存檔時會用最小平方法驗證延遲。
 - **ROS 2 通訊**：容器用 `--network host`，並用 [docker/fastdds_udp.xml](docker/fastdds_udp.xml) 強制 Fast DDS 只走 UDP；
   否則會走共享記憶體，出現「`ros2 topic list` 看得到、`echo` 收不到」。
-- **無頭模式**：`run_headless.py` 關掉 viewport 繪圖 (場景沒有相機，不需要畫面)，並用牆上時鐘節流在 1 倍即時。
+- **多台馬達**：所有馬達共用一個 OnPhysicsStep，同一個物理步一起發狀態；收集器是一個 ROS node，每台掛自己的 topic、各自計步。
+  訓練與測試波形的亂數種子都含台號，所以每台都不一樣；同一台號、同樣設定的波形在不同實驗裡完全一樣。
+  `train.py`、`validate.py` 把各台的 CSV 接起來，`episode_id` 依序重新編號，並多一欄 `motor`。
+- **無頭模式**：`run_headless.py` 關掉 viewport 繪圖，並用牆上時鐘節流在 1 倍即時。
   不關的話，即使沒有視窗，RTX 每個 frame 都在繪圖，也會比即時慢。
 - **場景設定**：重力明確寫在場景裡；關節阻尼 = B + Kt·Ke/R (USD 單位是每度，寫入 c·π/180)；
   連桿的 PhysX 預設阻尼 (0.05) 設為 0；沒有碰撞體。電壓 → 力矩的 Kt/R 在收集器裡乘。
-- **進階 (需改 config.py)**：大振幅非線性 (`AMPLITUDE = 1.5`、`abort_angle = 1.6`、`model_type = "nonlinear"`、
+- **進階 (需改 config.py)**：大振幅非線性 (`experiment.py` 的 `AMPLITUDE = 1.5`，config.py 的 `abort_angle = 1.6`、`model_type = "nonlinear"`、
   `learning_rate = 3e-3`、`epochs = 200`)；只量角度 (`target_cols`)；階數錯誤 (`state_dim = 1` 或 `3`)。

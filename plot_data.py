@@ -1,16 +1,16 @@
-"""檢查收到的資料。
+"""檢查收到的資料 (實驗資料夾底下每台馬達)。
 
-    python3 plot_data.py
+    python3 plot_data.py              # 全部的馬達
+    python3 plot_data.py motor2       # 只看指定的馬達
 
-讀 results/<experiment>/data/ 底下每一份 CSV, 印出回合數、訊號種類、最大擺角、命令延遲,
+讀 results/<experiment>/motor<n>/ 的 train.csv 與 test.csv, 印出回合數、訊號種類、最大擺角、命令延遲,
 並畫出前幾個回合的波形與輸入頻譜 (要涵蓋共振頻率, 否則學不到那附近的行為)。
+圖在 results/<experiment>/plots/motor<n>_<train|test>_*.png。
 """
 
-import glob
 import os
 import sys
 
-# 放在最前面: 永遠用 src/ 裡的 config.py, 不會用到 install/ 裡舊的副本
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src", "motor_rod"))
 
 import numpy as np  # noqa: E402
@@ -19,13 +19,14 @@ import pandas as pd  # noqa: E402
 from motor_rod import plant  # noqa: E402
 from motor_rod.analysis import report_delay  # noqa: E402
 from motor_rod.config import DEFAULT_CONFIG as cfg  # noqa: E402
-from motor_rod.plots import plt, save, show  # noqa: E402
+from motor_rod.plots import plt, save  # noqa: E402
+from motor_rod.motors import data_files, motor_dirs  # noqa: E402
 
 SHOW_EPISODES = 3
 
 
-def inspect(path):
-    name = os.path.splitext(os.path.basename(path))[0]
+def inspect(path, motor):
+    name = f"{motor}_{os.path.splitext(os.path.basename(path))[0]}"
     df = pd.read_csv(path)
     print(f"\n=== {path}")
     kinds = df.groupby("episode_id")["signal_type"].first().value_counts()
@@ -51,7 +52,7 @@ def inspect(path):
     for ax in axes:
         ax.grid(True)
         ax.axvline(cfg.episode_len * cfg.dt, color="gray", ls="--", lw=0.8)
-    fig.suptitle(f"{name}: first {SHOW_EPISODES} episodes (dashed: excitation ends)")
+    fig.suptitle(f"{cfg.experiment} {name}: first {SHOW_EPISODES} episodes (dashed: excitation ends)")
     save(fig, os.path.join(cfg.plot_dir, f"{name}_episodes.png"))
 
     # --- 輸入頻譜 ---
@@ -71,18 +72,23 @@ def inspect(path):
     ax.set_ylabel("input power")
     ax.grid(True)
     ax.legend()
-    ax.set_title(f"{name}: input spectrum (averaged over episodes)")
+    ax.set_title(f"{cfg.experiment} {name}: input spectrum (averaged over episodes)")
     save(fig, os.path.join(cfg.plot_dir, f"{name}_spectrum.png"))
+    plt.close("all")
 
 
 def main():
-    files = sorted(glob.glob(os.path.join(cfg.data_dir, "*.csv")))
+    wanted = sys.argv[1:]
+    existing = [m for m, _ in motor_dirs(cfg)]
+    bad = [w for w in wanted if w not in existing]
+    if bad:
+        sys.exit(f"{os.path.abspath(cfg.experiment_dir)} 裡沒有 {', '.join(bad)}。"
+                 f"有的: {', '.join(existing) or '(還沒收資料)'}")
+    files = [(m, f) for kind in ("train", "test") for m, f in data_files(kind, cfg) if not wanted or m in wanted]
     if not files:
-        print(f"{os.path.abspath(cfg.data_dir)} 底下沒有 CSV。先收資料 (ros2 run motor_rod data_collector train)")
-        return
-    for path in files:
-        inspect(path)
-    show()
+        sys.exit(f"{os.path.abspath(cfg.experiment_dir)} 底下沒有資料。先收資料: python3 collect.py train")
+    for motor, path in sorted(files, key=lambda x: existing.index(x[0])):
+        inspect(path, motor)
 
 
 if __name__ == "__main__":

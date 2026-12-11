@@ -73,7 +73,7 @@ fi
 X_ARGS=()
 rm -f "$XAUTH_FILE"
 if [ -z "$DISPLAY" ]; then
-    echo "沒有 DISPLAY: 不轉發視窗, 圖片只存檔 (results/<experiment>/plots/)"
+    echo "沒有 DISPLAY: 不轉發視窗, 圖片只存檔 (results/<實驗名稱>/plots/)"
 else
     echo "X display: $DISPLAY"
     touch "$XAUTH_FILE"

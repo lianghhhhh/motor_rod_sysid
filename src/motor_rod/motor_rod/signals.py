@@ -1,4 +1,4 @@
-"""激勵訊號產生、檢查、預覽與回合排程 (訊號設定在專案根目錄的 my_signals.py)。
+"""激勵訊號產生、檢查、預覽與回合排程 (訊號參數與自訂訊號在專案根目錄的 my_signals.py)。
 
 內建產生器移植自 Dynamics-model/data_generate.py (PRBS, CHIRP, MULTISINE, RAMPS, NOISE),
 排程沿用 isaac_motor_control (各種訊號交錯排列)。每個產生器產生 -1 ~ 1 的波形,
@@ -20,9 +20,7 @@ import numpy as np
 from scipy.signal import chirp
 
 from .config import ExperimentConfig
-
-
-BUILTIN_NAMES = ("PRBS", "CHIRP", "MULTISINE", "RAMPS", "NOISE")
+from .user_config import BUILTIN_NAMES
 
 
 class EpisodePlan(NamedTuple):
@@ -108,7 +106,7 @@ def render_signal(cfg: ExperimentConfig, plan: EpisodePlan, length: int) -> np.n
             raise ValueError(f"自訂訊號 {kind} 回傳了 NaN 或 inf")
         if np.max(np.abs(shape)) > 1.0 + 1e-9:
             raise ValueError(f"自訂訊號 {kind} 的值超過 ±1 (最大 {np.max(np.abs(shape)):.2f}), "
-                             f"請除以最大值正規化; 電壓大小用 AMPLITUDE 調")
+                             f"請除以最大值正規化; 電壓大小用 experiment.py 的 AMPLITUDE 調")
     else:
         low, high = plan.param_range
         if kind == "PRBS":
@@ -126,13 +124,13 @@ def render_signal(cfg: ExperimentConfig, plan: EpisodePlan, length: int) -> np.n
 
 
 def check_signal_config(cfg: ExperimentConfig) -> None:
-    """檢查 my_signals.py 的設定, 有錯就丟 ValueError。"""
+    """檢查一台馬達的訊號設定 (名稱、回合數在讀 experiment.py 時已檢查過), 有錯就丟 ValueError。"""
     if not 0 < cfg.amplitude <= cfg.max_voltage:
-        raise ValueError(f"AMPLITUDE = {cfg.amplitude} V, 要在 0 ~ {cfg.max_voltage} V 之間")
+        raise ValueError(f"amplitude = {cfg.amplitude} V, 要在 0 ~ {cfg.max_voltage} V 之間 (驅動器上限)")
     for name in cfg.custom_signals:
         if name in BUILTIN_NAMES:
             raise ValueError(f"自訂訊號不能叫 {name} (跟內建訊號同名), 請換個名字")
-    for label, items in (("TRAIN", cfg.train_signals), ("TEST", cfg.test_signals)):
+    for label, items in (("train", cfg.train_signals), ("test", cfg.test_signals)):
         if not items:
             raise ValueError(f"{label} 是空的, 至少要有一種訊號")
         for name, count in items:
@@ -141,7 +139,12 @@ def check_signal_config(cfg: ExperimentConfig) -> None:
             if not isinstance(count, int) or count < 1:
                 raise ValueError(f"{label} 裡 {name} 的回合數要是正整數, 收到 {count!r}")
     for plan in build_training_schedule(cfg) + build_test_schedule(cfg):
-        render_signal(cfg, plan, cfg.episode_len)
+        try:
+            render_signal(cfg, plan, cfg.episode_len)
+        except ValueError:
+            raise
+        except Exception as e:      # 自訂訊號的函式自己出錯
+            raise ValueError(f"訊號 {plan.signal_type} 產生時出錯: {type(e).__name__}: {e}") from e
 
 
 def _plan(cfg: ExperimentConfig, name: str, seed: int) -> EpisodePlan:
@@ -149,11 +152,12 @@ def _plan(cfg: ExperimentConfig, name: str, seed: int) -> EpisodePlan:
 
 
 def build_training_schedule(cfg: ExperimentConfig) -> List[EpisodePlan]:
-    """依 TRAIN 的回合數, 把各種訊號交錯排列成要錄的順序。"""
+    """依 train 的回合數, 把各種訊號交錯排列成要錄的順序。種子含 cfg.motor: 每台馬達的波形都不一樣。"""
     counts = {}
     for name, count in cfg.train_signals:
         counts[name] = counts.get(name, 0) + count
-    per_type = {name: [_plan(cfg, name, cfg.seed * 10007 + hash_name(name) * 101 + i) for i in range(n)]
+    per_type = {name: [_plan(cfg, name, cfg.seed * 10007 + cfg.motor * 1000003 + hash_name(name) * 101 + i)
+                     for i in range(n)]
                 for name, n in counts.items()}
     schedule = []
     for i in range(max(counts.values())):
@@ -164,9 +168,12 @@ def build_training_schedule(cfg: ExperimentConfig) -> List[EpisodePlan]:
 
 
 def build_test_schedule(cfg: ExperimentConfig) -> List[EpisodePlan]:
-    """依 TEST 排測試回合, 種子跟訓練不同。"""
+    """依 test 排測試回合, 種子跟訓練不同; 也含 cfg.motor, 每台的測試波形都不一樣 (合起來就是更大的測試集)。
+
+    同一台 (例如 motor1) 的測試設定一樣時, 不同實驗的測試波形完全一樣, 可以拿來比較。
+    """
     names = [name for name, count in cfg.test_signals for _ in range(count)]
-    return [_plan(cfg, name, cfg.seed * 7919 + 500000 + i) for i, name in enumerate(names)]
+    return [_plan(cfg, name, cfg.seed * 7919 + 500000 + cfg.motor * 1000003 + i) for i, name in enumerate(names)]
 
 
 def hash_name(name: str) -> int:
@@ -174,20 +181,13 @@ def hash_name(name: str) -> int:
     return sum(ord(c) * (i + 1) for i, c in enumerate(name)) % 9973
 
 
-def preview(cfg: Optional[ExperimentConfig] = None) -> None:
-    """python3 my_signals.py: 檢查設定, 畫出每種訊號第一個回合的波形與頻譜。"""
+def preview(cfg: ExperimentConfig) -> None:
+    """一台馬達的預覽 (motors.preview_all 呼叫): 畫出每種訊號第一個回合的波形與頻譜。設定要先檢查過。"""
     from . import plant
-    from .config import DEFAULT_CONFIG
-    from .plots import plt, save, show
-    cfg = cfg or DEFAULT_CONFIG
-    try:
-        check_signal_config(cfg)
-    except ValueError as e:
-        print(f"設定有錯: {e}")
-        return
+    from .plots import plt, save
 
     train, test = build_training_schedule(cfg), build_test_schedule(cfg)
-    print(f"EXPERIMENT = {cfg.experiment}, AMPLITUDE = {cfg.amplitude} V")
+    print(f"振幅 {cfg.amplitude} V, 資料存到 {os.path.relpath(cfg.motor_dir)}/")
     print(f"訓練集 {len(train)} 回合 (約 {len(train) * (cfg.seq_len * cfg.dt + 3) / 60:.0f} 分鐘): "
           + ", ".join(f"{n} x{c}" for n, c in cfg.train_signals))
     print(f"測試集 {len(test)} 回合: " + ", ".join(f"{n} x{c}" for n, c in cfg.test_signals))
@@ -219,8 +219,8 @@ def preview(cfg: Optional[ExperimentConfig] = None) -> None:
             ax.grid(True)
     axes[-1, 0].set_xlabel("time [s]")
     axes[-1, 1].set_xlabel("frequency [Hz]  (red: natural frequency)")
-    fig.suptitle(f"{cfg.experiment}: first episode of each signal")
-    save(fig, os.path.join(cfg.plot_dir, "signals_preview.png"))
+    fig.suptitle(f"{cfg.experiment} motor{cfg.motor}: first episode of each signal")
+    save(fig, os.path.join(cfg.plot_dir, f"signals_preview_motor{cfg.motor}.png"))
 
     total = sum(np.abs(np.fft.rfft(render_signal(cfg, p, cfg.episode_len))) ** 2 for p in train)
     overall = near_resonance(total)
@@ -229,4 +229,3 @@ def preview(cfg: Optional[ExperimentConfig] = None) -> None:
         print("  -> 太少, 學到的極點 (自然頻率、阻尼比) 可能不準; 加一些涵蓋共振頻率的訊號")
     else:
         print("  -> 足夠 (個別訊號偏少沒關係, 看整體)")
-    show()
