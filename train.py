@@ -51,7 +51,7 @@ def fit(cfg, df) -> None:
     print(f"{len(kinds)} 回合 x {cfg.seq_len} 步, 訓練 {len(train_idx)} / 驗證 {len(val_idx)} (每種訊號都抽一些當驗證)")
     print(f"  輸入 {cfg.input_cols} 縮放 {scaler.u_scale.numpy().round(4)}, "
           f"輸出 {cfg.target_cols} 縮放 {scaler.y_scale.numpy().round(4)}")
-    print(f"模型: {cfg.model_type}, state_dim = {cfg.state_dim}")
+    print(f"模型: {cfg.model_type}, state_dim = {cfg.state_dim}, epochs = {cfg.epochs}, 學習率 = {cfg.learning_rate:g}")
 
     os.makedirs(cfg.model_dir, exist_ok=True)
     scaler.save(cfg.scaler_path)

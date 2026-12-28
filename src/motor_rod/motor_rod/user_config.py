@@ -18,7 +18,11 @@ import traceback
 BUILTIN_NAMES = ("PRBS", "CHIRP", "MULTISINE", "RAMPS", "NOISE")
 MAX_MOTORS = 8                  # 再多 Isaac 在 CPU 上可能跟不上即時
 DEFAULT_AMPLITUDE = 0.3
-TOP_NAMES = ("EXPERIMENT", "NUM_MOTORS", "AMPLITUDE", "MOTORS")
+MODEL_NAMES = ("linear", "nonlinear")
+DEFAULT_MODEL = "linear"
+DEFAULT_EPOCHS = {"linear": 300, "nonlinear": 800}
+DEFAULT_LEARNING_RATE = {"linear": 1e-2, "nonlinear": 3e-3}
+TOP_NAMES = ("EXPERIMENT", "NUM_MOTORS", "AMPLITUDE", "MODEL", "EPOCHS", "LEARNING_RATE", "MOTORS")
 MOTOR_KEYS = ("train", "test", "amplitude")
 EXAMPLE = '''範例:
     EXPERIMENT = "lab1"
@@ -185,10 +189,26 @@ def _signal_table(where: str, table, signal_names, errors) -> tuple:
     return tuple(items)
 
 
+def _per_model(name: str, value, defaults: dict, ok, rule: str, errors) -> dict:
+    """EPOCHS / LEARNING_RATE: {"linear": 值, "nonlinear": 值}; 只寫一個數字就兩種模型都用它, 沒寫的用預設值。"""
+    if not isinstance(value, dict):
+        value = {m: value for m in MODEL_NAMES}
+        if not ok(value[MODEL_NAMES[0]]):
+            errors.append(f"{name} {rule}, 收到 {value[MODEL_NAMES[0]]!r}")
+        return value
+    for m, v in value.items():
+        if m not in MODEL_NAMES:
+            errors.append(f'{name} 裡不認得 {m!r}{_hint(m, MODEL_NAMES)}; 只能有 "linear", "nonlinear"')
+        elif not ok(v):
+            errors.append(f'{name}["{m}"] {rule}, 收到 {v!r}')
+    return {**defaults, **value}
+
+
 def load_experiment(root: str, signal_names) -> dict:
     """讀並檢查 experiment.py, 回傳整理過的設定:
 
-    {"experiment": str, "num_motors": int, "amplitude": float,
+    {"experiment": str, "num_motors": int, "amplitude": float, "model": "linear" 或 "nonlinear",
+     "epochs": int, "learning_rate": float (MODEL 那種模型的值),
      "motors": [{"motor": 1, "train": (("PRBS", 20),), "test": (...), "amplitude": float}, ...]}
     """
     module = _run(os.path.join(root, "experiment.py"), "同一種訊號要多收, 就把回合數加起來")
@@ -218,6 +238,15 @@ def load_experiment(root: str, signal_names) -> dict:
     amplitude = names.get("AMPLITUDE", DEFAULT_AMPLITUDE)
     if not _is_number(amplitude) or amplitude <= 0:
         errors.append(f"AMPLITUDE (V) 要是大於 0 的數字, 收到 {amplitude!r}")
+
+    model = names.get("MODEL", DEFAULT_MODEL)
+    if model not in MODEL_NAMES:
+        errors.append(f'MODEL 只能是 "linear" 或 "nonlinear", 收到 {model!r}{_hint(model, MODEL_NAMES)}')
+        model = DEFAULT_MODEL
+    epochs = _per_model("EPOCHS", names.get("EPOCHS", DEFAULT_EPOCHS), DEFAULT_EPOCHS,
+                        lambda v: _is_int(v) and v >= 1, "要是正整數 (例如 300)", errors)
+    learning_rate = _per_model("LEARNING_RATE", names.get("LEARNING_RATE", DEFAULT_LEARNING_RATE), DEFAULT_LEARNING_RATE,
+                               lambda v: _is_number(v) and 0 < v <= 1, "要是 0 ~ 1 之間的數字 (例如 0.003)", errors)
 
     motors = names.get("MOTORS")
     specs = []
@@ -266,7 +295,9 @@ def load_experiment(root: str, signal_names) -> dict:
         if any(e.startswith("少了") for e in errors):
             errors.append(EXAMPLE)
         _exit("experiment.py", errors)
-    return {"experiment": experiment, "num_motors": n, "amplitude": float(amplitude), "motors": specs}
+    return {"experiment": experiment, "num_motors": n, "amplitude": float(amplitude),
+            "model": model, "epochs": epochs[model], "learning_rate": float(learning_rate[model]),
+            "motors": specs}
 
 
 def load(root: str) -> dict:

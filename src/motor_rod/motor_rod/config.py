@@ -36,6 +36,10 @@ REPO_ROOT = _repo_root()
 # experiment.py + my_signals.py, 已檢查過 (有錯在這裡就結束)。motors.py 把每台馬達換成自己的 config。
 USER = user_config.load(REPO_ROOT)
 
+# 訓練結束時的學習率 = 開始時的幾倍 (每個 epoch 乘同一個比例, 平均分配到所有 epochs)。
+# 所以把 EPOCHS 調大時學習率會降得比較慢, 後面的 epochs 才有作用。
+FINAL_LR_RATIO = {"linear": 0.05, "nonlinear": 0.135}
+
 
 @dataclass(frozen=True)
 class ExperimentConfig:
@@ -121,18 +125,19 @@ class ExperimentConfig:
     # 安全
     # ------------------------------------------------------------------
     # 擺角超過這個值就把電壓歸零, 讓阻尼把它停下來, 等靜止後再接回激勵
-    abort_angle: float = 1.2        # rad (69 度)
+    # 1.5 V 時最大擺角約 1.5 rad, 所以設 1.6
+    abort_angle: float = 1.6        # rad (92 度)
     settled_pos_tol: float = 0.01   # rad
     settled_vel_tol: float = 0.02   # rad/s
     settle_timeout: float = 30.0    # s (模擬時間)
 
     # ------------------------------------------------------------------
-    # 模型
+    # 模型 (model_type 從 experiment.py 的 MODEL 讀, 不要在這裡改)
     # ------------------------------------------------------------------
     # "linear":    x[k+1] = A x[k] + B u[k],  y[k] = C x[k] + D u[k]   (Dynamics-model/train_linear.py)
     # "nonlinear": x[k+1] = f(x[k], u[k]),    y[k] = g(x[k])          (Dynamics-model/train_nonlinear.py)
     #              ABCD 由 f, g 在平衡點的 Jacobian 得到
-    model_type: str = "linear"
+    model_type: str = USER["model"]
     state_dim: int = 2
     input_cols: Tuple[str, ...] = ("input_u",)
     # 量測輸出: 兩個都量 -> 答案的 C = I; 改成 ("pos_motor",) 只量角度 -> C = [1, 0]。
@@ -140,12 +145,12 @@ class ExperimentConfig:
     nonlinear_hidden: int = 64
 
     # ------------------------------------------------------------------
-    # 訓練
+    # 訓練 (learning_rate、epochs 從 experiment.py 的 LEARNING_RATE、EPOCHS 讀, 不要在這裡改)
     # ------------------------------------------------------------------
     batch_size: int = 8
-    learning_rate: float = 1e-2
-    epochs: int = 300
-    lr_decay_gamma: float = 0.99
+    learning_rate: float = USER["learning_rate"]
+    epochs: int = USER["epochs"]
+    final_lr_ratio: float = FINAL_LR_RATIO[USER["model"]]
     val_ratio: float = 0.2
     seed: int = 42
     log_every: int = 50             # 每幾個 epoch 印一行
@@ -162,6 +167,11 @@ class ExperimentConfig:
     # ------------------------------------------------------------------
     # 衍生值
     # ------------------------------------------------------------------
+    @property
+    def lr_decay_gamma(self) -> float:
+        """每個 epoch 學習率乘上的比例。"""
+        return self.final_lr_ratio ** (1.0 / self.epochs)
+
     @property
     def seq_len(self) -> int:
         return self.episode_len + self.reset_len

@@ -20,7 +20,18 @@ NUM_MOTORS = 2
 # 電壓振幅 (V): 每個訊號都是 -1 ~ 1 的波形, 乘上振幅變成電壓。
 #   0.3 V -> 最大擺角約 0.27 rad, 答案的線性模型誤差 < 1%
 #   0.6 V 以上 -> sin(theta) ~ theta 越來越不準, 學到的 ABCD 會跟答案越差越多
+#   1.5 V -> 階段二用 (見 README「階段二」), 最大擺角約 1.5 rad; 再大會觸發安全停止 (1.6 rad)
 AMPLITUDE = 0.3
+
+# 模型 (可省略, 預設 "linear"): "linear" 線性, "nonlinear" 非線性 (階段二用)。
+# 只影響訓練與驗證, 改了不用重收資料, 直接重跑 train.py、extract_abcd.py、validate.py。
+MODEL = "linear"
+
+# 訓練 (可省略): 每種模型各一個數字, 訓練時用 MODEL 那一種。改了一樣不用重收資料, 重跑 train.py 就好。
+#   EPOCHS         整份訓練資料看幾遍。loss 曲線 (results/<EXPERIMENT>/models/loss_*.png) 到最後還在下降 -> 調大
+#   LEARNING_RATE  每一步調整多少。loss 劇烈跳動或變大 -> 調小; 下降太慢 -> 調大。訓練中會自動慢慢變小
+EPOCHS = {"linear": 300, "nonlinear": 800}
+LEARNING_RATE = {"linear": 0.01, "nonlinear": 0.003}
 
 # 每台馬達的訊號: {"訊號名稱": 回合數, ...}, 可以混用好幾種。
 #   train      訓練集。每回合 = 10 s 激勵 + 5 s 歸零

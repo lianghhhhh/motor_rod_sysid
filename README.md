@@ -28,7 +28,7 @@ Isaac Sim 裡有好幾台一模一樣的馬達，每台轉軸上固定一根連�
 
 | 檔案 | 改什麼 |
 |---|---|
-| [experiment.py](experiment.py) | 實驗名稱、幾台馬達、每台的訓練/測試訊號與回合數、振幅 |
+| [experiment.py](experiment.py) | 實驗名稱、幾台馬達、每台的訓練/測試訊號與回合數、振幅、模型與訓練參數 |
 | [my_signals.py](my_signals.py) | 自己設計新的訊號、改內建訊號的參數 (不需要時可以不動) |
 
 其他設定 (機構尺寸、馬達參數、模型) 使用預設值即可。
@@ -194,7 +194,8 @@ python3 train.py
 ```
 
 讀 `results/<實驗名稱>/` 底下**所有** `motor*/train.csv`，合在一起訓練**一個**模型。
-開頭會列出用了哪幾台、各幾回合；40 回合約 40 秒 (CPU)。最後印出驗證集 R² (應該 > 99.9%)。
+開頭會列出用了哪幾台、各幾回合；線性模型 40 回合約 40 秒 (CPU)，非線性模型要幾分鐘。
+最後印出驗證集 R² (階段一的線性模型應該 > 99.9%)。不夠高時可以調 `EPOCHS`、`LEARNING_RATE`，見[調整訓練](#調整訓練epochs-與-learning_rate)。
 
 > 「所有」是指資料夾裡有的全部，不只 `experiment.py` 現在寫的台數：同一個實驗名稱以前收過 motor3，
 > 這次改成 2 台，motor3 的舊資料一樣會被用到 (`preview.py`、`collect.py` 會提醒)。不要的話把那個資料夾刪掉，
@@ -224,6 +225,49 @@ python3 validate.py
 
 用所有馬達的 `test.csv`，從靜止開始只餵輸入電壓，一路預測角度與角速度，跟 Isaac 量到的比 R²。
 印兩張表 (全部測試資料、每台各自) 並畫圖，越接近「答案 ABCD」那一列越好。
+
+### 階段二：加大電壓
+
+前面 (階段一) 用 0.3 V，擺角小，`sin θ ≈ θ` 成立，線性模型就夠了。階段二把電壓加大到 1.5 V，
+看同一台馬達的線性模型會發生什麼事。
+
+**(a) 換實驗名稱、加大振幅，`MODEL` 先維持 `"linear"`**
+
+```python
+EXPERIMENT = "stage2"   # 一定要換名字, 才不會跟階段一的資料混在一起
+NUM_MOTORS = 4
+AMPLITUDE = 1.5
+MODEL = "linear"
+
+MOTORS = {
+    "motor1": {"train": {"PRBS": 5}, "test": {"PRBS": 1, "MULTISINE": 1}},
+    "motor2": {"train": {"CHIRP": 5}, "test": {"PRBS": 1, "MULTISINE": 1}},
+    "motor3": {"train": {"MULTISINE": 5}, "test": {"PRBS": 1, "MULTISINE": 1}},
+    "motor4": {"train": {"PRBS": 5}, "test": {"PRBS": 1, "MULTISINE": 1}},
+}
+```
+
+測試集要有 `PRBS`：`MULTISINE` 的擺角小，只用它看不出線性模型哪裡不準。
+
+照步驟 1 ~ 5 再做一次 (`NUM_MOTORS` 有改時要重新產生場景)。
+跟階段一比較：自然頻率變了多少？`validate.py` 的「答案 ABCD」還準嗎？為什麼同一台馬達會學到不同的 ABCD？
+
+**(b) 用同一份資料改訓練非線性模型**：不用重收資料，把 `experiment.py` 改成 `MODEL = "nonlinear"`，然後
+(訓練 20 回合、800 epochs 約 3 ~ 5 分鐘，看電腦速度；會顯示剩餘時間 ETA)
+
+```bash
+python3 train.py
+python3 extract_abcd.py
+python3 validate.py
+```
+
+
+- **階段二比的是 `validate.py` 的 R²**，看「整個 NSSM」那一列，不要用「ABCD 誤差 < 1%」判斷。
+  非線性模型的 ABCD 是在靜止點線性化得到的，誤差會比階段一大
+  (尤其是 B 的第一個元素，資料少時可能差 50% 以上)。
+- **R² 不夠高時**，先看 `results/<實驗名稱>/models/loss_nonlinear_dim2.png`：曲線到最後還在下降，就把 `EPOCHS` 的 `"nonlinear"` 調大再訓練一次；
+  已經平了才需要多收資料。詳細見[調整訓練](#調整訓練epochs-與-learning_rate)。
+- 線性和非線性的模型分開存檔，不會互相覆蓋。
 
 ### 做下一個實驗
 
@@ -261,6 +305,9 @@ results/lab1/
 EXPERIMENT = "lab1"   # 實驗名稱 = 結果的資料夾 results/lab1/
 NUM_MOTORS = 2        # 一次跑幾台馬達 (1 ~ 8), 要跟 MOTORS 的台數一樣
 AMPLITUDE = 0.3       # 電壓振幅 (V)
+MODEL = "linear"      # 模型: "linear" 或 "nonlinear"
+EPOCHS = {"linear": 300, "nonlinear": 800}             # 訓練幾遍
+LEARNING_RATE = {"linear": 0.01, "nonlinear": 0.003}   # 學習率
 
 MOTORS = {
     "motor1": {"train": {"PRBS": 20}, "test": {"MULTISINE": 2}},
@@ -273,6 +320,9 @@ MOTORS = {
 | `EXPERIMENT` | 實驗名稱，結果放在 `results/<EXPERIMENT>/`。**每換一組設定就換名字**，才不會跟之前的資料混在一起 |
 | `NUM_MOTORS` | 一次跑幾台馬達 (1 ~ 8)，Isaac 場景就蓋幾台。**改了要重新產生場景** (`build_scene.py`，見[步驟 2](#步驟-2畫-isaac-場景)) |
 | `AMPLITUDE` | (可省略，預設 0.3) 電壓振幅 (V)，所有馬達共用 |
+| `MODEL` | (可省略，預設 `"linear"`) 訓練哪種模型：`"linear"` 或 `"nonlinear"` ([階段二](#階段二加大電壓)用)。改了不用重收資料 |
+| `EPOCHS` | (可省略) 整份訓練資料看幾遍，每種模型各一個數字。改了不用重收資料，怎麼調見[調整訓練](#調整訓練epochs-與-learning_rate) |
+| `LEARNING_RATE` | (可省略) 學習率，每種模型各一個數字 (大於 0，最大 1)，怎麼調見[調整訓練](#調整訓練epochs-與-learning_rate) |
 | `MOTORS` | 每台馬達一組設定，名稱是 `"motor1"`、`"motor2"`、…，**台數要跟 `NUM_MOTORS` 一樣** |
 
 每台馬達 (`MOTORS` 裡的一項)：
@@ -302,6 +352,49 @@ experiment.py 第 5 行有語法錯誤: invalid syntax. Perhaps you forgot a com
       |               ^
   提示: 少了逗號
 ```
+
+### 調整訓練：EPOCHS 與 LEARNING_RATE
+
+模型學得不夠好時，可以在 `experiment.py` 調這兩個數字：
+
+```python
+EPOCHS = {"linear": 300, "nonlinear": 800}
+LEARNING_RATE = {"linear": 0.01, "nonlinear": 0.003}
+```
+
+- **`EPOCHS`**：整份訓練資料看幾遍。越多學得越久，訓練時間也等比例增加
+- **`LEARNING_RATE`**：每一步調整多少。太大會不穩定，太小會學很慢；訓練中會自動慢慢變小
+
+每種模型各一個數字，訓練時用 `MODEL` 選的那一種。只寫一個數字 (例如 `EPOCHS = 500`) 就是兩種模型都用它；
+整行不寫就用上面的預設值。
+
+**改了不用重收資料**，在容器裡重跑這三支：
+
+```bash
+python3 train.py
+python3 extract_abcd.py
+python3 validate.py
+```
+
+> 重新訓練會蓋掉同一個實驗、同一種模型上次的結果。要比較不同設定時，先把 `validate.py` 印出的 R² 記下來。
+
+**怎麼決定要調哪一個？** 看 `results/<實驗名稱>/models/loss_<模型>_dim2.png` (越低越好；`train` 是訓練資料的誤差，`val` 是沒拿來訓練的驗證資料的誤差)：
+
+| 曲線的樣子 | 意思 | 怎麼做 |
+|---|---|---|
+| 到最後兩條都還在明顯下降 | 還沒練完 | `EPOCHS` 調大 (例如 2 倍) |
+| 兩條都平了，`val` 比 `train` 高很多 | 看過的資料太少 | 多收資料，再加 epochs 幫助不大 |
+| 劇烈跳動，或越來越大 | 每一步太大 | `LEARNING_RATE` 調小 (例如除以 3) |
+| 很平滑，但下降很慢 | 每一步太小 | `LEARNING_RATE` 調大 (例如乘 2)，或 `EPOCHS` 調大 |
+
+一次只改一個數字，才知道是哪個有效。
+
+實際的例子：同一份 1.5 V 的資料 (8 回合)，非線性模型只改 `EPOCHS`，測試資料的角度 R²：
+
+| `EPOCHS` | 整個 NSSM |
+|---|---|
+| 200 | 92.3% (比線性模型的 97.9% 還差) |
+| 800 | 99.5% |
 
 ### 內建訊號
 
@@ -574,8 +667,9 @@ A' = T⁻¹ A T,   B' = T⁻¹ B,   C' = C T,   D' = D
 | 重新開啟 USD 後馬達台數還是舊的 | 關掉 Isaac 重開，再 File → Open |
 | 出現 `sequence size exceeds remaining buffer` | 無害，不用理它 |
 | 收資料時 `漏掉的步數` 不是 0，或延遲不是 1 步 | 電腦太忙或 Isaac 卡住。關掉其他程式，重收這一份資料 |
-| `擺角 ... 超過 1.2 rad, 剩下的激勵改送 0 V` | 振幅太大，把那台的 `"amplitude"` (或全部的 `AMPLITUDE`) 調小 |
+| `擺角 ... 超過 1.6 rad, 剩下的激勵改送 0 V` | 振幅太大，把那台的 `"amplitude"` (或全部的 `AMPLITUDE`) 調小 |
 | `底下沒有任何 motor*/train.csv` | 還沒收資料，或 `EXPERIMENT` 跟收資料時不一樣 |
+| 非線性模型的 R² 比線性模型還差 | 通常是訓練不夠：把 `EPOCHS` 的 `"nonlinear"` 調大，見[調整訓練](#調整訓練epochs-與-learning_rate) |
 | 訓練時列出的馬達比 `NUM_MOTORS` 多 | 同一個實驗名稱以前收過更多台，舊資料還在資料夾裡。刪掉不要的 `motor<n>/`，或換實驗名稱 |
 | `時戳間隔是 ... config 的 dt 是 ...` | Isaac 開的場景跟 `config.py` 不一致：重跑 `build_scene.py`，在 Isaac 重新開啟 `motor_rod.usd` |
 | `沒有靜止` 的錯誤 | 在 Isaac 按 Stop 再按 Play (無頭模式：Ctrl+C 後重跑 `run_headless.py`)，再重跑收集器 |
@@ -618,7 +712,7 @@ motor_rod_sysid/
 
 | 參數 | 說明 |
 |---|---|
-| `model_type` | `"linear"` 或 `"nonlinear"` (大振幅時用) |
+| `FINAL_LR_RATIO` | 訓練結束時的學習率是開始時的幾倍 (依 `EPOCHS` 平均下降) |
 | `state_dim`, `target_cols` | 模型階數、量測輸出 (改成 `("pos_motor",)` 只量角度) |
 | `detailed_report` | `True` 時 `extract_abcd.py` 印完整報告 |
 | `abort_angle` | 擺角超過就停止激勵 |
@@ -657,5 +751,4 @@ isaac_scripts/isaac_python.sh isaac_scripts/build_scene.py --motors 4     # 指�
   不關的話，即使沒有視窗，RTX 每個 frame 都在繪圖，也會比即時慢。
 - **場景設定**：重力明確寫在場景裡；關節阻尼 = B + Kt·Ke/R (USD 單位是每度，寫入 c·π/180)；
   連桿的 PhysX 預設阻尼 (0.05) 設為 0；沒有碰撞體。電壓 → 力矩的 Kt/R 在收集器裡乘。
-- **進階 (需改 config.py)**：大振幅非線性 (`experiment.py` 的 `AMPLITUDE = 1.5`，config.py 的 `abort_angle = 1.6`、`model_type = "nonlinear"`、
-  `learning_rate = 3e-3`、`epochs = 200`)；只量角度 (`target_cols`)；階數錯誤 (`state_dim = 1` 或 `3`)。
+- **進階 (需改 config.py)**：只量角度 (`target_cols`)；階數錯誤 (`state_dim = 1` 或 `3`)。
