@@ -92,9 +92,10 @@ class ExperimentConfig:
 
     # ------------------------------------------------------------------
     # 時序 (詳見 README 第 9 節「技術備註」)。一列資料 = 一個 PhysX 物理步 = dt = 1/60 s。
-    # Action Graph 用 OnPhysicsStep 觸發: 每走一個物理步, 收命令、發狀態各一次。
+    # 每個物理步: 積分前等命令 (pre-step 回呼, isaac_scripts/prestep.py), 積分後發狀態 (OnPhysicsStep)。
     # 正確答案是 PhysX 這一步的離散公式 (plant.py 的 physx_step), 不是 ZOH。
-    # 命令晚一個物理步才生效 -> command_delay_steps = 1, 收集器存檔時會自動驗證。
+    # 命令延遲 d: 收到 x[k] 後送出的 u[k] 用來積分出 x[k+d]。Isaac 等到 u[k] 才積分, 所以 d = 1 (最小值),
+    # 收集器存檔時會自動驗證。(改用 pre-step 之前命令也接 OnPhysicsStep, d = 2。)
     # 改這裡要重新產生場景 (isaac_scripts/build_scene.py)。physics_hz 跟 graph_hz 要相等。
     # ------------------------------------------------------------------
     physics_hz: int = 60
@@ -104,7 +105,9 @@ class ExperimentConfig:
     # 32 = PhysX 預設值, plant.physx_step 的公式在 32 實測誤差約 0.02%。場景和答案都讀這個值。
     # (設成 1 時 TGS 的位置更新不是單純的 theta + h omega, 公式會差約 6%, 不要用。)
     solver_position_iterations: int = 32
-    command_delay_steps: int = 1
+    command_delay: int = 1
+    command_timeout: float = 0.05   # s (現實時間), 每步最多等命令多久, 沒等到這一步力矩給 0
+    command_max_missed: int = 20    # 連續幾步沒等到就不再等 (收集器結束或斷線時模擬不會卡住)
 
     # ------------------------------------------------------------------
     # ROS 2

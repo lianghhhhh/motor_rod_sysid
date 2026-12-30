@@ -48,54 +48,60 @@ def _delay_fit(df: pd.DataFrame, delay: int, input_col: str = "cmd_u"):
     return W, float(np.sqrt(np.mean((Y - Z @ W) ** 2)))
 
 
-def late_steps(df: pd.DataFrame, delay: int, input_col: str = "cmd_u"):
-    """逐步找「命令晚了一步才生效」的步數。回傳 (晚一步的步數, 看得出來的步數)。
+def measure_delay(df: pd.DataFrame, input_col: str = "cmd_u"):
+    """量命令延遲 d (u[k] 用來積分出 x[k+d], d = 1 是最小值)。沒有輸入、看不出來時回傳 None。"""
+    if input_col not in df.columns or df[input_col].abs().max() == 0:
+        return None
+    return 1 + min(range(4), key=lambda lag: _delay_fit(df, lag, input_col)[1])
 
-    先用 delay 擬合一步預測。若第 k 步實際作用的是 u[k-delay-1] (晚一步), 殘差會正好被 delay + 1 解釋掉。
-    只看輸入有明顯變化的步 (PRBS 維持同一準位時, 晚一步也看不出差別)。
+
+def bad_steps(df: pd.DataFrame, lag: int, input_col: str = "cmd_u"):
+    """逐步找命令沒有準時生效的步數: 晚了一步, 或 Isaac 沒等到命令、那一步力矩給 0。
+
+    回傳 (沒準時的步數, 看得出來的步數)。lag = d - 1。
+    先用 lag 擬合一步預測。若第 k 步實際作用的是 u[k-lag-1] (晚一步) 或 0 (沒等到), 殘差會正好被它解釋掉。
+    只看輸入有明顯變化、或電壓不是 0 的步 (其他步沒準時也看不出差別, 也不影響資料)。
     「早一步」不算: 命令一定是收到這一步的狀態之後才送, 不可能提早生效。
     """
-    W, _ = _delay_fit(df, delay, input_col)
+    W, _ = _delay_fit(df, lag, input_col)
     b_norm = np.linalg.norm(W[-1])
-    late = informative = 0
+    bad = informative = 0
     for x, u in episode_arrays(df, input_col=input_col):
-        f_now, y, ud = _delay_features(x, u, delay)
-        f_late = _delay_features(x, u, delay + 1)[0]
+        f_now, y, ud = _delay_features(x, u, lag)
         r_now = np.linalg.norm(y - f_now @ W, axis=1)
-        r_late = np.linalg.norm(y - f_late @ W, axis=1)
-        change = np.abs(b_norm * np.diff(np.concatenate([[0.0], ud])))[:-1]
-        seen = change > 1e-3
+        is_bad, seen = np.zeros(len(y), dtype=bool), np.zeros(len(y), dtype=bool)
+        for actual in (np.concatenate([[0.0], ud[:-1]]), np.zeros(len(ud))):
+            f = f_now.copy()
+            f[:, -1] = actual[:-1]
+            r = np.linalg.norm(y - f @ W, axis=1)
+            change = b_norm * np.abs(ud - actual)[:-1]
+            visible = change > 1e-3
+            seen |= visible
+            is_bad |= visible & (r < 0.3 * r_now) & (r_now > 0.5 * change)
         informative += int(seen.sum())
-        late += int((seen & (r_late < 0.3 * r_now) & (r_now > 0.5 * change)).sum())
-    return late, informative
+        bad += int(is_bad.sum())
+    return bad, informative
 
 
-def report_delay(df: pd.DataFrame, cfg) -> int:
-    """比較不同命令延遲的一步預測殘差, 印出結果並回傳最佳延遲。
+def report_delay(df: pd.DataFrame, cfg):
+    """比較不同命令延遲的一步預測殘差, 印出結果並回傳量到的延遲 d。
 
     用的是 cmd_u (送出的命令): 延遲對了, 一步預測幾乎完美; 錯一步殘差就大好幾倍。
-    另外逐步檢查有沒有「偶爾晚一步」(時序不穩定), 見 late_steps。
+    另外逐步檢查有沒有命令沒準時生效, 見 bad_steps。
     """
-    if "cmd_u" not in df.columns or df["cmd_u"].abs().max() == 0:
-        return cfg.command_delay_steps
-    res = {d: _delay_fit(df, d)[1] for d in range(4)}
-    best = min(res, key=res.get)
-    late, seen = late_steps(df, best)
-    unstable = seen > 0 and late > 0.01 * seen
-    if best == cfg.command_delay_steps and not unstable:
-        print(f"  命令延遲: {best} 步, 跟 config 一致 (input_u 已對齊)")
-        return best
-    # 有問題才印整張表, 方便判斷
-    print("  命令延遲檢查 (用 cmd_u 做一步預測的殘差 RMS, 越小越對):")
-    for d, r in res.items():
-        mark = " <- 最佳" if d == best else ""
-        mark += "  (config)" if d == cfg.command_delay_steps else ""
-        print(f"    延遲 {d} 步: {r:.2e}{mark}")
-    if best != cfg.command_delay_steps:
-        print(f"  警告: 量到的延遲是 {best} 步, 但 config 是 {cfg.command_delay_steps} 步, "
-              f"input_u 欄位會對不齊。")
-        print("        可能是 Isaac 跑得比即時快太多, 或 ROS 來回太慢; 見 README「命令延遲」。")
-    if unstable:
-        print(f"  警告: 輸入有變化的 {seen} 步裡, 有 {late} 步 ({late / seen * 100:.1f}%) 的命令晚了一步才生效,"
-              f" 時序不穩定 (電腦太忙?), 建議重收。")
-    return best
+    d = measure_delay(df)
+    if d is None:
+        return cfg.command_delay
+    bad, seen = bad_steps(df, d - 1)
+    if d == cfg.command_delay:
+        print(f"  命令延遲: d = {d} (x[k+{d}] 用 u[k] 算), 跟 config 一致")
+    elif measure_delay(df, "input_u") == 1:
+        print(f"  命令延遲: d = {d}, 是舊接法 (改用 pre-step 之前) 收的資料。input_u 已經對齊, 仍然可以訓練")
+    else:
+        print(f"  警告: 命令延遲是 d = {d}, 但 config 是 {cfg.command_delay}, input_u 欄位沒有對齊, 不要用這份資料。")
+        print("        重跑 build_scene.py, 在 Isaac 重新開啟 motor_rod.usd 再重收; 見 README「命令延遲」。")
+        for lag in range(4):
+            print(f"        d = {lag + 1}: 一步預測殘差 RMS {_delay_fit(df, lag)[1]:.2e}" + (" <- 最佳" if lag + 1 == d else ""))
+    if bad:
+        print(f"  警告: 看得出來的 {seen} 步裡, 有 {bad} 步的命令沒有準時生效 (電腦太忙?), 建議重收。")
+    return d

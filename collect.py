@@ -14,8 +14,9 @@ experiment.py 會複製一份到 results/<experiment>/experiment.py, 記錄這�
 每收到一個新的模擬時戳就是一步。每台各自等靜止、各自計步, 彼此不需要同步; 一台收完 (或出錯) 不影響其他台。
 每收完一回合就存檔, 可以隨時 Ctrl+C 中斷: 每台已收完的回合都在檔案裡, 收到一半的回合不存。
 
-命令延遲: 第 k 步送出的命令要到下一個物理步才生效, 所以第 k 列「實際作用的電壓」
-input_u = cmd_u[k - command_delay_steps]。模型用 input_u 當輸入。
+命令延遲: 收到 x[k] 後送出 u[k], 時戳照抄 x[k] 的。Isaac 在積分前等到時戳相同的命令才走下一步
+(isaac_scripts/prestep.py), 所以 x[k+1] 一定是用 u[k] 算的 (d = 1), input_u 就等於 cmd_u。
+因此每個狀態都要回一個命令, 收完的馬達也要繼續回 0 V, 否則 Isaac 會一直等。
 
 CSV 欄位: time, episode_id, signal_type, cmd_u (送出的電壓), input_u (實際作用的電壓, 模型輸入),
           pos_motor (theta, rad), vel_motor (omega, rad/s)
@@ -37,7 +38,7 @@ from rclpy.executors import ExternalShutdownException  # noqa: E402
 from rclpy.node import Node  # noqa: E402
 from sensor_msgs.msg import JointState  # noqa: E402
 
-from motor_rod.analysis import report_delay  # noqa: E402
+from motor_rod.analysis import measure_delay, report_delay  # noqa: E402
 from motor_rod.config import DEFAULT_CONFIG, REPO_ROOT  # noqa: E402
 from motor_rod.motors import extra_motor_dirs, motor_configs, name  # noqa: E402
 from motor_rod.signals import build_test_schedule, build_training_schedule, render_signal  # noqa: E402
@@ -71,6 +72,8 @@ class Motor:
 
         self.pos = self.vel = 0.0
         self.last_stamp = None
+        self.stamp_msg = None       # 最近一筆狀態的時戳, 命令要帶回去
+        self.connected_at = None    # Isaac 開始訂閱命令的時間 (現實時間)
         self.t0 = None
         self.stamps = []
         self.phase = "SETTLE"       # SETTLE -> EXCITE -> RESET -> SETTLE -> ...
@@ -97,7 +100,8 @@ class Motor:
     def send_voltage(self, voltage: float) -> float:
         voltage = float(np.clip(voltage, -self.cfg.max_voltage, self.cfg.max_voltage))
         msg = JointState()
-        msg.header.stamp = self.node.get_clock().now().to_msg()
+        if self.stamp_msg is not None:
+            msg.header.stamp = self.stamp_msg       # Isaac 用時戳認出這是回覆哪一步的命令
         msg.name = [self.cfg.joint_name]
         msg.effort = [voltage_to_torque(voltage, self.cfg)]
         self.publisher.publish(msg)
@@ -111,7 +115,11 @@ class Motor:
         self.done = True
 
     def on_joint_states(self, msg: JointState) -> None:
-        if self.done or self.cfg.joint_name not in msg.name:
+        if self.cfg.joint_name not in msg.name:
+            return
+        self.stamp_msg = msg.header.stamp
+        if self.done:               # 其他台還在收: 繼續回 0 V, Isaac 才不會等這台
+            self.send_voltage(0.0)
             return
         i = msg.name.index(self.cfg.joint_name)
         self.pos, self.vel = msg.position[i], msg.velocity[i]
@@ -157,10 +165,17 @@ class Motor:
             print(f"Isaac 的速度約 {ratio:.2f} 倍即時 (每秒 {ratio / self.cfg.dt:.0f} 步, 即時是 {1 / self.cfg.dt:.0f} 步), "
                   f"預計約 {math.ceil(Motor.estimate_min / ratio)} 分鐘", flush=True)
 
+    def command_ready(self) -> bool:
+        """Isaac 收得到命令了嗎? DDS 配對要一點時間, 配對前送的命令會不見, 所以配對後再等 0.5 s 才開始激勵。"""
+        if self.connected_at is None and self.publisher.get_subscription_count() > 0:
+            self.connected_at = time.monotonic()
+        return self.connected_at is not None and time.monotonic() - self.connected_at > 0.5
+
     def wait_until_settled(self, stamp: float) -> None:
         if self.settle_t0 is None:
             self.settle_t0 = stamp
-        settled = abs(self.pos) < self.cfg.settled_pos_tol and abs(self.vel) < self.cfg.settled_vel_tol
+        settled = (self.command_ready() and abs(self.pos) < self.cfg.settled_pos_tol
+                   and abs(self.vel) < self.cfg.settled_vel_tol)
         self.settled_count = self.settled_count + 1 if settled else 0
         if self.settled_count >= 10:
             if self.episode >= len(self.schedule):
@@ -172,6 +187,10 @@ class Motor:
             self.phase, self.step_in_phase, self.aborted = "EXCITE", 0, False
             self.settle_t0, self.settled_count = None, 0
         elif stamp - self.settle_t0 > self.cfg.settle_timeout:
+            if self.connected_at is None:
+                self.stop(f"錯誤: Isaac 沒有訂閱 /{self.name}/joint_command, 命令送不進去。重跑 build_scene.py, "
+                          f"在 Isaac 重新開啟 motor_rod.usd (跳出 ScriptNode Warning 時按 Yes) 再按 Play。")
+                return
             self.stop(f"錯誤: {self.cfg.settle_timeout:.0f} s 內沒有靜止 (角度 {self.pos:+.3f} rad)。"
                       f"在 Isaac 按 Stop 再按 Play (無頭模式: Ctrl+C 後重跑 run_headless.py), 再重跑 collect.py。")
 
@@ -201,6 +220,11 @@ class Motor:
             self.log(f"回合 {self.episode}/{len(self.schedule)} ({plan.signal_type}), "
                      f"最大擺角 {swing:.3f} rad, 已存檔")
             self.phase = "SETTLE"
+            if self.episode == 1:       # 場景是舊的話第一回合就看得出來, 不用等全部收完
+                delay = measure_delay(pd.read_csv(self.output_path))
+                if delay not in (None, cfg.command_delay):
+                    self.stop(f"錯誤: 命令延遲是 d = {delay}, 應該是 {cfg.command_delay}。Isaac 開的是舊場景? "
+                              f"重跑 build_scene.py, 在 Isaac 重新開啟 motor_rod.usd 再按 Play, 然後重收。")
 
     def append_episode(self) -> None:
         """把剛收完的回合附加到 CSV (第一回合時新建檔案, 蓋掉舊的)。"""
@@ -208,7 +232,7 @@ class Motor:
         cmd = self.cmd_history
         records = []
         for t, ep, kind, command, pos, vel, k in self.rows[self.saved_rows:]:
-            src = k - cfg.command_delay_steps
+            src = k - (cfg.command_delay - 1)       # d = 1: 這一列的命令就是積分出下一列的電壓
             records.append([t, ep, kind, command, cmd[src] if src >= 0 else 0.0, pos, vel])
         first = self.saved_episodes == 0
         if first:
@@ -274,8 +298,9 @@ def main() -> None:
             missing = [f"/{m.name}/joint_states" for m in motors if m.t0 is None and not m.done]
             if not missing:
                 return
-            if len(missing) == len([m for m in motors if not m.done]):
-                hint = "Isaac 有開場景並按 Play 嗎? 兩邊的 ROS_DOMAIN_ID 一樣嗎?"
+            if all(m.t0 is None for m in motors):
+                hint = ("Isaac 有開場景並按 Play 嗎? 開場景時 ScriptNode Warning 有按 Yes 嗎? "
+                        "兩邊的 ROS_DOMAIN_ID 一樣嗎?")
             else:
                 hint = ("Isaac 場景的台數比 experiment.py 的 NUM_MOTORS 少: 改過 NUM_MOTORS 之後要重跑 "
                         "build_scene.py, 在 Isaac 重新開啟 motor_rod.usd 再按 Play")

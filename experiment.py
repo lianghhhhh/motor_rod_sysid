@@ -12,10 +12,10 @@
 # 每換一組設定就換一個名字, 才不會跟之前的資料混在一起 (英文、數字、中文、_ - ., 不能有空白)。
 EXPERIMENT = "lab1"
 
-# 一次跑幾台馬達 (1 ~ 5)。Isaac 場景就蓋幾台, 全部同時收資料。
+# 一次跑幾台馬達 (1 ~ 8)。Isaac 場景就蓋幾台, 全部同時收資料。
 # 要跟下面 MOTORS 的台數一樣。改了之後要重新產生 Isaac 場景 (build_scene.py),
 # 再在 Isaac 重新開啟 isaac_usd/motor_rod.usd (見 README 步驟 2)。
-NUM_MOTORS = 2
+NUM_MOTORS = 3
 
 # 電壓振幅 (V): 每個訊號都是 -1 ~ 1 的波形, 乘上振幅變成電壓。
 #   0.3 V -> 最大擺角約 0.27 rad, 答案的線性模型誤差 < 1%
@@ -42,4 +42,5 @@ LEARNING_RATE = {"linear": 0.01, "nonlinear": 0.003}
 MOTORS = {
     "motor1": {"train": {"PRBS": 2, "SINE": 1}, "test": {"MULTISINE": 2}},
     "motor2": {"train": {"CHIRP": 3}, "test": {"MULTISINE": 2}},
+    "motor3": {"train": {"RAMPS": 2}, "test": {"PRBS": 2}},
 }

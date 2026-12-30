@@ -9,8 +9,8 @@
 改了 NUM_MOTORS 之後要重開這支 (Ctrl+C 後重跑), 場景才會變。
 ROS_DOMAIN_ID 從環境變數繼承, 沒設就用場景裡的預設值 (config.ros_domain_id), 要跟容器一致。
 
-無頭模式下 Isaac 會「能跑多快跑多快」(遠超過即時), 這樣 ROS 來回的時間就不夠,
-命令延遲會變得不固定。這裡用模擬時間對牆上時鐘節流, 預設 1 倍即時。
+無頭模式下 Isaac 會「能跑多快跑多快」, 這裡用模擬時間對牆上時鐘節流, 預設 1 倍即時。
+每個物理步都會等到命令才積分 (prestep.py), 所以跑多快都不影響命令延遲; 想收快一點可以用 --rtf 0 (不限速)。
 """
 
 import argparse
@@ -24,7 +24,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 p = argparse.ArgumentParser()
 p.add_argument("--usd", default="", help="開現成的 USD (預設: 照 NUM_MOTORS 直接蓋場景)")
 p.add_argument("--seconds", type=float, default=0.0)
-p.add_argument("--rtf", type=float, default=1.0, help="即時倍率 (1.0 = 跟牆上時鐘同速)")
+p.add_argument("--rtf", type=float, default=1.0, help="即時倍率 (1.0 = 跟牆上時鐘同速, 0 = 不限速)")
 args = p.parse_args()
 
 usd_path = os.path.abspath(os.path.expanduser(args.usd)) if args.usd else ""
@@ -42,12 +42,16 @@ from isaacsim import SimulationApp  # noqa: E402
 # RTX 每個 frame 都在繪圖, 實測只剩 0.6 倍即時; 關掉後物理照常, ROS 照常。
 app = SimulationApp({"headless": True, "disable_viewport_updates": True, "width": 320, "height": 240})
 
+import carb  # noqa: E402
 import omni.timeline  # noqa: E402
 import omni.usd  # noqa: E402
 from isaacsim.core.utils.extensions import enable_extension  # noqa: E402
 
 enable_extension("isaacsim.ros2.bridge")
 enable_extension("isaacsim.core.nodes")
+enable_extension("omni.graph.scriptnode")
+# 場景裡有 Script Node (prestep.py)。GUI 會跳視窗問要不要執行, 無頭模式沒有人可以按, 直接允許
+carb.settings.get_settings().set("/app/omni.graph.scriptnode/opt_in", True)
 app.update()
 
 ctx = omni.usd.get_context()

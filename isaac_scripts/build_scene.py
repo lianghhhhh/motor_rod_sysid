@@ -32,6 +32,7 @@ from isaacsim.core.utils.extensions import enable_extension  # noqa: E402
 
 enable_extension("isaacsim.ros2.bridge")
 enable_extension("isaacsim.core.nodes")
+enable_extension("omni.graph.scriptnode")
 app.update()
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

@@ -9,9 +9,10 @@ run_headless.py (無頭模式, 照 experiment.py 的 NUM_MOTORS 直接在記憶�
 /World/Motor<n>/base          定子 (固定在世界上), ArticulationRoot
 /World/Motor<n>/rotor         轉動部分 = 轉子圓柱 + 連桿, 質量與慣量明確指定 (不靠碰撞體推算)
 /World/Motor<n>/base/motor    旋轉關節, 軸 = 世界 X 軸 (/joint_states 裡的名稱是 config.joint_name)
-/World/ActionGraph          一個 OnPhysicsStep 驅動所有馬達 (每個物理步一次):
-                              /motor<n>/joint_command (JointState.effort) -> 第 n 台的關節力矩
+/World/ActionGraph          積分後發狀態。一個 OnPhysicsStep 驅動所有馬達 (每個物理步一次):
                               第 n 台的關節狀態 -> /motor<n>/joint_states (時戳 = 模擬時間)
+/World/PreStepGraph         積分前收命令。Script Node 註冊 pre-step 回呼 (內容 = prestep.py):
+                              等到時戳相同的 /motor<n>/joint_command (JointState.effort) -> 第 n 台的關節力矩
 各台沿轉軸 (X 軸) 排成一排, 擺動平面互相平行, 沒有碰撞體, 每台是獨立的 articulation, 互不影響,
 每一台都是「正確答案」那個系統。
 
@@ -142,8 +143,28 @@ def _build_motor(stage, root: str, x0: float, rod_color) -> str:
     return str(base_prim.GetPath())
 
 
+def _prestep_script(roots) -> str:
+    """Script Node 的內容 = 一行 PARAMS (從 config.py 來) + prestep.py。寫進 USD, 開檔按 Play 就生效。"""
+    params = {
+        "motors": [(root, f"motor{i + 1}") for i, root in enumerate(roots)],
+        "joint_name": cfg.joint_name,
+        "hz": cfg.physics_hz,
+        "domain_id": cfg.ros_domain_id,
+        "timeout": cfg.command_timeout,
+        "max_missed": cfg.command_max_missed,
+    }
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "prestep.py"), encoding="utf-8") as f:
+        return f"PARAMS = {params!r}\n" + f.read()
+
+
 def _build_graph(stage, roots) -> None:
-    """ROS 2 Action Graph: 共用 OnPhysicsStep、context、模擬時間; 每台一組 訂閱 -> 控制器, 發布。"""
+    """ROS 2 Action Graph。命令和狀態分兩個 graph, 讓命令延遲固定是 1 個物理步 (d = 1):
+
+    ActionGraph    積分後 (OnPhysicsStep) 發布狀態 x[k+1]
+    PreStepGraph   積分前 (pre-step 回呼) 等命令 u[k], 見 prestep.py
+
+    命令不能也接 OnPhysicsStep: 收命令跟發狀態在同一個時間點, u[k] 一定趕不上, 會晚成 d = 2。
+    """
     keys = og.Controller.Keys
     nodes = [
         ("on_physics_step", "isaacsim.core.nodes.OnPhysicsStep"),
@@ -155,28 +176,14 @@ def _build_graph(stage, roots) -> None:
         ("ros2_context.inputs:useDomainIDEnvVar", True),
     ]
     for i in range(len(roots)):
-        sub, ctrl, pub = f"subscribe_joint_command_{i}", f"articulation_controller_{i}", f"publish_joint_state_{i}"
-        nodes += [
-            (sub, "isaacsim.ros2.bridge.ROS2SubscribeJointState"),
-            (ctrl, "isaacsim.core.nodes.IsaacArticulationController"),
-            (pub, "isaacsim.ros2.bridge.ROS2PublishJointState"),
-        ]
+        pub = f"publish_joint_state_{i}"
+        nodes.append((pub, "isaacsim.ros2.bridge.ROS2PublishJointState"))
         connect += [
-            ("on_physics_step.outputs:step", f"{sub}.inputs:execIn"),
             ("on_physics_step.outputs:step", f"{pub}.inputs:execIn"),
-            ("ros2_context.outputs:context", f"{sub}.inputs:context"),
             ("ros2_context.outputs:context", f"{pub}.inputs:context"),
-            (f"{sub}.outputs:execOut", f"{ctrl}.inputs:execIn"),
-            (f"{sub}.outputs:jointNames", f"{ctrl}.inputs:jointNames"),
-            (f"{sub}.outputs:effortCommand", f"{ctrl}.inputs:effortCommand"),
             ("read_sim_time.outputs:simulationTime", f"{pub}.inputs:timeStamp"),
         ]
-        values += [
-            (f"{sub}.inputs:topicName", f"motor{i + 1}/joint_command"),
-            # 只留最新的命令。大於 1 時命令會排隊, 時序就不再是確定的一步。
-            (f"{sub}.inputs:queueSize", 1),
-            (f"{pub}.inputs:topicName", f"motor{i + 1}/joint_states"),
-        ]
+        values.append((f"{pub}.inputs:topicName", f"motor{i + 1}/joint_states"))
     og.Controller.edit(
         {"graph_path": "/World/ActionGraph", "evaluator_name": "execution",
          # OnPhysicsStep 由物理步觸發, graph 要設成 on-demand (不跟著每個 frame 自己跑)
@@ -184,9 +191,16 @@ def _build_graph(stage, roots) -> None:
         {keys.CREATE_NODES: nodes, keys.CONNECT: connect, keys.SET_VALUES: values},
     )
     for i, root in enumerate(roots):
-        for node in (f"articulation_controller_{i}", f"publish_joint_state_{i}"):
-            rel = stage.GetPrimAtPath(f"/World/ActionGraph/{node}").GetRelationship("inputs:targetPrim")
-            rel.SetTargets([root])
+        rel = stage.GetPrimAtPath(f"/World/ActionGraph/publish_joint_state_{i}").GetRelationship("inputs:targetPrim")
+        rel.SetTargets([root])
+
+    og.Controller.edit(
+        {"graph_path": "/World/PreStepGraph", "evaluator_name": "execution"},
+        {keys.CREATE_NODES: [("on_playback_tick", "omni.graph.action.OnPlaybackTick"),
+                             ("prestep", "omni.graph.scriptnode.ScriptNode")],
+         keys.CONNECT: [("on_playback_tick.outputs:tick", "prestep.inputs:execIn")],
+         keys.SET_VALUES: [("prestep.inputs:script", _prestep_script(roots))]},
+    )
 
 
 def build(stage, n_motors: int) -> None:

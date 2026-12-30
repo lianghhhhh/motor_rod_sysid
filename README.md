@@ -110,6 +110,9 @@ isaac_scripts/isaac_python.sh isaac_scripts/build_scene.py
 **(c) 打開場景並按 Play**：File → Open → `~/motor_rod_sysid/isaac_usd/motor_rod.usd`，按左邊工具列的 **Play** (▶)。
 畫面會從斜前方看到所有馬達。Isaac 開著不要關，接著收資料。
 
+> **開檔時跳出 `ScriptNode Warning`，要按 Yes** (每次重開 Isaac 會問一次)。場景用 Script Node 讓 Isaac
+> 「等到命令才走下一步」；按 No 的話所有 Action Graph 都會停用，收不到 `/motor<n>/joint_states`。
+
 > **改了 `NUM_MOTORS` 之後一定要重新產生場景**，否則 Isaac 裡的馬達台數不對
 > (`collect.py` 會一直顯示 `還沒收到 /motor3/joint_states`)：
 > 1. Isaac 按 **Stop** (■)
@@ -123,7 +126,7 @@ isaac_scripts/isaac_python.sh isaac_scripts/build_scene.py
 
 > **不需要看畫面、想收快一點**：可以改用無頭模式。先關掉 GUI 的 Isaac，然後執行
 > `isaac_scripts/isaac_python.sh isaac_scripts/run_headless.py`。它會照 `NUM_MOTORS` 直接蓋場景、自動按 Play，
-> 固定 1 倍即時，不需要 `build_scene.py`。看到 `[run_headless] Play.` 就可以收資料；改了 `NUM_MOTORS` 就 Ctrl+C 後重跑。
+> 預設 1 倍即時 (加 `--rtf 0` 不限速，資料一樣，收得更快)，不需要 `build_scene.py`。看到 `[run_headless] Play.` 就可以收資料；改了 `NUM_MOTORS` 就 Ctrl+C 後重跑。
 
 ### 步驟 3：收資料
 
@@ -171,10 +174,10 @@ Isaac 的速度約 0.13 倍即時 (每秒 8 步, 即時是 60 步), 預計約 47
 [motor2] 收完: 18000 列 -> .../results/lab1/motor2/train.csv
   漏掉的步數: 0
   最大擺角: 0.190 rad
-  命令延遲: 1 步, 跟 config 一致 (input_u 已對齊)
+  命令延遲: d = 1 (x[k+1] 用 u[k] 算), 跟 config 一致
 ```
 
-- **每台都要「漏掉的步數 0、命令延遲 1 步」**，資料才可以用；否則重收 (見[常見問題](#7-常見問題))
+- **每台都要「漏掉的步數 0、命令延遲 d = 1」，而且沒有「沒有準時生效」的警告**，資料才可以用；否則重收 (見[常見問題](#7-常見問題))
 - 回合數不同時，先收完的那台先印檢查結果，其他台繼續收；花的時間看回合最多的那台
 - **可以提早結束**：每收完一回合就會存檔，按 **Ctrl+C**，每台已收完的回合都在檔案裡 (收到一半的那回合不存)
 - 同一個實驗名稱重收時，收完第一回合就會蓋掉那台的舊資料 (開始前會提醒哪些檔案會被蓋掉)
@@ -662,11 +665,15 @@ A' = T⁻¹ A T,   B' = T⁻¹ B,   C' = C T,   D' = D
 | `experiment.py 第 N 行有語法錯誤` | 照提示改：少了逗號、括號沒配對、縮排不對 (錯誤有時在上一行) |
 | `experiment.py 有 N 個錯誤` | 照每一條改 (台數跟 `MOTORS` 對不上、訊號名稱打錯、回合數不是正整數 …)，再跑 `python3 preview.py` |
 | `my_signals.py 執行時出錯` / `訊號設定有錯` | 自訂訊號的函式有錯、回傳值超過 ±1、長度跟 `t` 不一樣等，照訊息改 |
-| 每一台都 `還沒收到` / `ros2 topic hz` 沒有反應 | Isaac 有打開 `motor_rod.usd` 並按 Play 嗎？開 Isaac 時有選 rosbridge 嗎？兩邊的 `ROS_DOMAIN_ID` 一樣嗎？ |
+| 每一台都 `還沒收到` / `ros2 topic hz` 沒有反應 | Isaac 有打開 `motor_rod.usd` 並按 Play 嗎？`ScriptNode Warning` 有按 Yes 嗎？開 Isaac 時有選 rosbridge 嗎？兩邊的 `ROS_DOMAIN_ID` 一樣嗎？ |
 | 只有某幾台 `還沒收到` (例如 `/motor3/joint_states`) | 改過 `NUM_MOTORS`，但沒重新產生場景：照[步驟 2](#步驟-2畫-isaac-場景) 的框框重跑 `build_scene.py`、重新開啟 USD |
 | 重新開啟 USD 後馬達台數還是舊的 | 關掉 Isaac 重開，再 File → Open |
 | 出現 `sequence size exceeds remaining buffer` | 無害，不用理它 |
-| 收資料時 `漏掉的步數` 不是 0，或延遲不是 1 步 | 電腦太忙或 Isaac 卡住。關掉其他程式，重收這一份資料 |
+| 收資料時 `漏掉的步數` 不是 0，或有命令 `沒有準時生效` | 電腦太忙，某一步超過 50 ms 沒等到命令。關掉其他程式，重收這一份資料 |
+| `命令延遲是 d = 2` | Isaac 開的是舊場景：重跑 `build_scene.py`，在 Isaac 重新開啟 `motor_rod.usd` 再重收。(`plot_data.py` 說是舊接法收的資料時，仍然可以訓練) |
+| `Isaac 沒有訂閱 /motor1/joint_command` | 重跑 `build_scene.py`、重新開啟 USD，跳出 `ScriptNode Warning` 時按 Yes，看啟動 Isaac 的終端機有沒有印出 `[prestep] 已註冊` |
+| 第一次按 Play 後畫面卡住幾十秒 | 正常。Isaac 第一次要編譯繪圖用的 shader，不要關掉，等畫面開始動再收資料。先開始收也沒關係，資料不受影響，只是印出的「Isaac 的速度」會偏慢 |
+| 收完資料後 Isaac 停頓約 1 秒 | 正常。Isaac 在等命令，連續 20 步沒等到就不再等，模擬繼續跑 |
 | `擺角 ... 超過 1.6 rad, 剩下的激勵改送 0 V` | 振幅太大，把那台的 `"amplitude"` (或全部的 `AMPLITUDE`) 調小 |
 | `底下沒有任何 motor*/train.csv` | 還沒收資料，或 `EXPERIMENT` 跟收資料時不一樣 |
 | 非線性模型的 R² 比線性模型還差 | 通常是訓練不夠：把 `EPOCHS` 的 `"nonlinear"` 調大，見[調整訓練](#調整訓練epochs-與-learning_rate) |
@@ -695,6 +702,7 @@ motor_rod_sysid/
 ├── run_docker.sh           進入 ROS 2 容器
 ├── results/<實驗名稱>/      資料 (motor<n>/)、模型、圖 (執行後產生)
 ├── isaac_scripts/          build_scene.py (照 NUM_MOTORS 寫出場景 USD)、scene.py (場景內容)、
+│                           prestep.py (積分前等命令, 放進場景的 Script Node)、
 │                           run_headless.py (無頭模式)、isaac_python.sh
 ├── isaac_usd/motor_rod.usd Isaac GUI 打開的場景 (build_scene.py 產生, 台數 = NUM_MOTORS)
 ├── src/motor_rod/          共用程式: 讀user設定 (user_config.py)、預設參數 (config.py)、
@@ -716,6 +724,7 @@ motor_rod_sysid/
 | `state_dim`, `target_cols` | 模型階數、量測輸出 (改成 `("pos_motor",)` 只量角度) |
 | `detailed_report` | `True` 時 `extract_abcd.py` 印完整報告 |
 | `abort_angle` | 擺角超過就停止激勵 |
+| `command_timeout`, `command_max_missed` | Isaac 每步最多等命令多久、連續幾步沒等到就不再等 (改了要重新產生場景) |
 | 機構、馬達、`physics_hz`、`solver_position_iterations` | 改了之後重跑 `build_scene.py`，在 Isaac 重新開啟 USD (無頭模式：重開 `run_headless.py`) |
 
 ### Isaac 場景
@@ -733,22 +742,40 @@ isaac_scripts/isaac_python.sh isaac_scripts/build_scene.py --motors 4     # 指�
 ### 技術備註
 
 - **時序**：物理 60 Hz，Isaac 每個 frame 正好走一個物理步 (1/60 s)，GUI 和無頭模式都一樣；GUI 繪圖慢只是 frame 變少、
-  模擬變慢，每一步的資料不變。Action Graph 用 **OnPhysicsStep** 觸發
-  (graph 設成 on-demand)，每走一個物理步收命令、發狀態一次 → 一列資料 = 一個物理步，dt = 1/60 s。
+  模擬變慢，每一步的資料不變。狀態用 **OnPhysicsStep** 觸發 (graph 設成 on-demand)，每走一個物理步、
+  積分完發布一次 → 一列資料 = 一個物理步，dt = 1/60 s。
 - **答案 = PhysX 一步的公式**：見第 4 節。場景寫死 TGS 求解器、articulation position iterations =
   `config.solver_position_iterations` (32)，答案用同一個值。實測 A、B 跟公式差 < 0.1%。
   iterations 設成 1 時 TGS 的位置更新不是單純的 θ + hω，公式會差約 6%，所以不要改小。
   因為資料不是 ZOH 產生的，`extract_abcd.py` 反推物理常數用的是這個公式的反運算 (`plant.physx_step_inverse`)，
   不是矩陣對數 (用矩陣對數 c/J 會偏差約 10%)。
-- **命令延遲 1 步**：命令要到下一個物理步才生效，所以收集器存的 `input_u` = 上一步送出的 `cmd_u`，模型用 `input_u`。
-  存檔時會用最小平方法驗證延遲。
+- **命令延遲 d = 1 (pre-step 接法)**：d 的意思是「收到 x[k] 後送出的 u[k]，用來積分出 x[k+d]」，d = 1 是最小值。
+  每個物理步照這個順序做 ([prestep.py](isaac_scripts/prestep.py))：
+
+  ```
+  pre-step 回呼             PhysX 積分              OnPhysicsStep           collect.py
+  等到 u[k] 才寫入力矩  ->  x[k], u[k] → x[k+1]  ->  發布 x[k+1] 和時戳  ->  回 u[k+1], 時戳照抄 ─┐
+        ▲                                                                                       │
+        └───────────────────────────── 下一個物理步 ────────────────────────────────────────────┘
+  ```
+
+  - Isaac 用**時戳**認出命令是回覆哪一步的，沒收到就停下來等，所以延遲跟電腦快慢、ROS 來回時間都無關；
+    `input_u` 就等於 `cmd_u`。收命令的 queue 設 1，舊命令不會排隊。
+  - 以前命令也接 OnPhysicsStep：收命令和發狀態在同一個時間點，u[k] 一定趕不上，要多等一步 (d = 2)。
+    那時存檔的 `input_u` 已經往後移一步對齊，所以舊的 CSV 仍然可以訓練。
+  - 保護機制：還沒收過命令時力矩 0、不等；每步最多等 50 ms，沒等到那一步力矩給 0；連續 20 步沒等到就不再等，
+    收集器結束或斷線時模擬不會卡住 (`config.py` 的 `command_timeout`、`command_max_missed`)。
+  - 自己寫控制節點時：每個狀態都要回一個命令，而且 `cmd.header.stamp = state.header.stamp`。
+    時戳不對的命令不會被採用，所以 `ros2 topic pub` 直接送命令沒有作用。
+  - 收集器會用最小平方法驗證 d，也逐步檢查有沒有命令沒準時生效；第一回合收完發現 d 不對就會停下來。
 - **ROS 2 通訊**：容器用 `--network host`，並用 [docker/fastdds_udp.xml](docker/fastdds_udp.xml) 強制 Fast DDS 只走 UDP；
   否則會走共享記憶體，出現「`ros2 topic list` 看得到、`echo` 收不到」。
-- **多台馬達**：所有馬達共用一個 OnPhysicsStep，同一個物理步一起發狀態；收集器是一個 ROS node，每台掛自己的 topic、各自計步。
+- **多台馬達**：所有馬達共用一個 OnPhysicsStep，同一個物理步一起發狀態，積分前也等到每一台的命令都到了才走；收集器是一個 ROS node，每台掛自己的 topic、各自計步。
   訓練與測試波形的亂數種子都含台號，所以每台都不一樣；同一台號、同樣設定的波形在不同實驗裡完全一樣。
   `train.py`、`validate.py` 把各台的 CSV 接起來，`episode_id` 依序重新編號，並多一欄 `motor`。
 - **無頭模式**：`run_headless.py` 關掉 viewport 繪圖，並用牆上時鐘節流在 1 倍即時。
-  不關的話，即使沒有視窗，RTX 每個 frame 都在繪圖，也會比即時慢。
+  每一步都等命令，所以不限速 (`--rtf 0`) 也不影響資料。
+  不關繪圖的話，即使沒有視窗，RTX 每個 frame 都在繪圖，也會比即時慢。
 - **場景設定**：重力明確寫在場景裡；關節阻尼 = B + Kt·Ke/R (USD 單位是每度，寫入 c·π/180)；
   連桿的 PhysX 預設阻尼 (0.05) 設為 0；沒有碰撞體。電壓 → 力矩的 Kt/R 在收集器裡乘。
 - **進階 (需改 config.py)**：只量角度 (`target_cols`)；階數錯誤 (`state_dim = 1` 或 `3`)。
